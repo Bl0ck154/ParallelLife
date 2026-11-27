@@ -5,6 +5,7 @@ on:
     branches:
       - lead/integration-20261127
       - lead/native-codex-20261127
+      - lead/local-simplify
 jobs:
   offline:
     runs-on: windows-2022
@@ -32,3 +33,7 @@ jobs:
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Test-D.ps1
       - name: Integrated smoke
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Test-Integration.ps1
+      - name: Actual WinForms construction
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'ParallelLife form smoke'
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File App.ps1 -DataRoot $root -CheckUi

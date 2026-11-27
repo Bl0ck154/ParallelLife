@@ -44,3 +44,5 @@ Official references:
 - First live test: official signed-in CLI, synthetic nonpersonal reference files, manual generation. Verify image output and restricted read behavior before using personal photos. If sandbox setup or account eligibility fails, diagnose rather than weakening permissions.
 
 The earlier unconditional bridge gate is replaced by local preflight and narrow invocation. Real Windows acceptance is not established by offline tests.
+
+The final structured response contains only the creative concept. The application locates the image using the machine-generated thread ID, not a filename proposed by the model. The exact staged reference paths are provided to the native image tool. The supported direct Sign in with ChatGPT API does not currently expose image generation (https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations); use the installed CLI rather than reimplementing its authentication.
