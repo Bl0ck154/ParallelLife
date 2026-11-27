@@ -54,17 +54,24 @@ try {
     $fakeExe = Join-Path $base 'codex.exe'
     [IO.File]::WriteAllBytes($fakeExe, [byte[]](0))
     $p.CodexPath = $fakeExe
-    Assert-AThrows { Invoke-ParallelCodex @p } 'capability not verified'
+    Assert-AThrows { Invoke-ParallelCodex @p } 'verify its version'
     Assert-A (-not (Test-Path (Join-Path $p.JobDir 'codex-schema.json'))) 'gate blocks before writes or process launch'
 
     # Replace the gate and subprocess only within this offline test scope.
     $originalProcess = (Get-Command Invoke-ParallelCodexProcess).ScriptBlock
-    function Assert-ParallelCodexCapability { param([string]$Executable) }
+    function Invoke-ParallelCodexProbe {
+        param($Executable,$Arguments,$JobDir)
+        if ($Arguments -contains '--version') { return 'codex-cli 0.163.0' }
+        'Logged in using ChatGPT'
+    }
+    function Get-ParallelCodexHome { $base }
+    Assert-A ((Get-ParallelCodexThreadId '{"type":"thread.started","thread_id":"12345678-1234-1234-1234-123456789abc"}') -eq '12345678-1234-1234-1234-123456789abc') 'trusted thread event'
+    Assert-AThrows { Get-ParallelCodexThreadId '{"type":"thread.started","thread_id":"../outside"}' } 'Invalid Codex thread'
     $script:mode = 'success'
     $script:seen = $null
     $script:calls = 0
     function Invoke-ParallelCodexProcess {
-        param([string]$Executable, [string[]]$Arguments, [string]$JobDir, [string]$Prompt, [int]$TimeoutSeconds)
+        param([string]$Executable, [string[]]$Arguments, [string]$JobDir, [string]$Prompt, [int]$TimeoutSeconds, [switch]$CaptureThread)
         $script:calls++
         $script:seen = @{ Args=$Arguments; Prompt=$Prompt; Timeout=$TimeoutSeconds; Executable=$Executable }
         $json = '{"imageFile":"wallpaper.png","concept":"Fresh concept"}'
@@ -84,11 +91,19 @@ try {
         if ($script:mode -ne 'noMetadata') {
             [IO.File]::WriteAllText((Join-Path $JobDir 'result.json'),$json)
         }
+        $threadId = [guid]::NewGuid().ToString('D')
+        $artifactDir = Join-Path (Join-Path $base 'generated_images') $threadId
+        [void][IO.Directory]::CreateDirectory($artifactDir)
         if ($script:mode -ne 'missingImage') {
             $bytes = [byte[]](1,2,3)
             if ($script:mode -eq 'emptyImage') { $bytes = [byte[]]@() }
-            [IO.File]::WriteAllBytes((Join-Path $JobDir 'wallpaper.png'),$bytes)
+            $artifact = Join-Path $artifactDir 'call_1.png'
+            [IO.File]::WriteAllBytes($artifact,$bytes)
+            if ($script:mode -eq 'staleImage') { [IO.File]::SetLastWriteTimeUtc($artifact,[DateTime]::UtcNow.AddDays(-1)) }
+            if ($script:mode -eq 'multipleImages') { [IO.File]::WriteAllBytes((Join-Path $artifactDir 'call_2.png'),$bytes) }
         }
+        if (-not $CaptureThread) { throw 'Expected JSONL capture.' }
+        $threadId
     }
 
     $p = New-AJob; $p.CodexPath = $fakeExe
@@ -105,7 +120,8 @@ try {
     Assert-A ($script:seen.Executable -ceq $fakeExe) 'native exe path passed'
     Assert-A (@($script:seen.Args | Where-Object { $_ -eq '--image' }).Count -eq 2) 'two image flags'
     foreach ($r in $p.References) { Assert-A ($script:seen.Args -contains $r) 'reference path preserved' }
-    Assert-A ($script:seen.Args -contains 'read-only') 'candidate sandbox'
+    Assert-A ($script:seen.Args -contains 'default_permissions="parallel_life"') 'restricted permission profile'
+    Assert-A ($script:seen.Args -contains '--json') 'official thread event mode'
     Assert-A ($script:seen.Args -notcontains 'danger-full-access') 'no bypass'
     Assert-AThrows { Invoke-ParallelCodex @p } 'Stale'
 
@@ -113,7 +129,7 @@ try {
         malformed='malformed'; outside='invalid imageFile'; absolute='invalid imageFile';
         emptyConcept='invalid imageFile'; longConcept='invalid imageFile'; wrongType='invalid imageFile';
         extra='invalid imageFile'; oversize='invalid size'; noMetadata='metadata';
-        missingImage='job-local image'; emptyImage='empty image'; cancel='cancelled';
+        missingImage='exactly one native image'; emptyImage='Invalid or stale'; staleImage='Invalid or stale'; multipleImages='exactly one native image'; cancel='cancelled';
         timeout='timed out'; failure='CLI failed'
     }
     foreach ($case in $cases.Keys) {
@@ -178,6 +194,7 @@ if ($Mode -eq 'cancel') {
     Start-Sleep -Seconds 30
 }
 if ($Mode -eq 'failure') { exit 19 }
+if ($Mode -eq 'thread') { [Console]::WriteLine('{"type":"thread.started","thread_id":"12345678-1234-1234-1234-123456789abc"}'); [Console]::WriteLine('discard subsequent output') }
 if ($Mode -eq 'spam') {
     $line = 'x' * 1024
     for ($i=0; $i -lt 1024; $i++) { [Console]::WriteLine($line); [Console]::Error.WriteLine($line) }
@@ -195,6 +212,8 @@ if ($Mode -eq 'spam') {
     Assert-A (([IO.File]::ReadAllText((Join-Path $p.JobDir 'child-result.txt'))) -ceq ($value + '|' + $prompt)) 'Unicode/spaces and UTF-8 stdin round-trip'
     Invoke-ParallelCodexProcess -Executable $exe -Arguments ($argsBase + @('spam',$value)) -JobDir $p.JobDir -Prompt $prompt -TimeoutSeconds 10
     Assert-AThrows { Invoke-ParallelCodexProcess -Executable $exe -Arguments ($argsBase + @('failure',$value)) -JobDir $p.JobDir -Prompt $prompt -TimeoutSeconds 10 } 'exit 19'
+    $id = Invoke-ParallelCodexProcess -Executable $exe -Arguments ($argsBase + @('thread',$value)) -JobDir $p.JobDir -Prompt $prompt -TimeoutSeconds 10 -CaptureThread
+    Assert-A ($id -eq '12345678-1234-1234-1234-123456789abc') 'subprocess JSONL thread capture'
     if (-not $windows) {
         Write-Output 'Test-A portable mock and subprocess I/O PASS; Windows paths and process-tree cancellation PENDING'
         return

@@ -318,7 +318,9 @@ function Invoke-Worker {
         if ($stage -eq 'generation') {
             # Only known local bridge error codes become user-visible; never leak raw CLI output.
             switch ($_.Exception.Data['ParallelLifeCode']) {
-                'CodexCapabilityUnverified' { $message = 'Codex image generation is not verified on Windows. No photos were submitted. See docs/codex-verification.md.' }
+                'CodexCapabilityUnverified' { $message = 'Use official Codex CLI 0.163.0 or newer. Could not verify its version. No photos were submitted.' }
+                'CodexLoginRequired' { $message = 'Sign in to Codex with ChatGPT using codex login. No photos were submitted.' }
+                'CodexImageMissing' { $message = 'Codex did not save an image for this session. Check image availability and quota.' }
                 'CodexNotFound' { $message = 'Codex CLI not found. Choose the installed native codex.exe in the app.' }
             }
         }
