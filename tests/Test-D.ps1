@@ -105,6 +105,10 @@ try {
     $older = [pscustomobject]@{id=$other.ToString();createdUtc='2025-01-01T00:00:00Z';concept='Older';imageFile=($other.ToString()+'.png');favorite=$false;rating=$null}
     [IO.File]::WriteAllText($history,(ConvertTo-Json -InputObject @($older,$record)))
     Assert-PL ((Get-PLCurrent $root).Record.id -eq $id.ToString()) 'Multiple history records sorted correctly'
+    Assert-PL (@(Get-PLHistory $root).Count -eq 2) 'gallery lists historical records'
+    Assert-PL ((Get-PLGenerationDetails $record) -match 'Prompt not recorded') 'legacy history remains readable'
+    $record | Add-Member -NotePropertyName generation -NotePropertyValue ([pscustomobject]@{creativeMode='free';reportedImagePrompt='Synthetic image prompt';directorPrompt='Synthetic director'})
+    Assert-PL ((Get-PLGenerationDetails $record) -match 'Synthetic image prompt' -and (Get-PLGenerationDetails $record) -match 'Synthetic director') 'gallery details include both prompt types'
     $record.imageFile = '../outside.png'
     [IO.File]::WriteAllText($history,(ConvertTo-Json -InputObject @($record)))
     Assert-PLThrows { Get-PLCurrent $root } 'History traversal rejected'

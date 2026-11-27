@@ -28,4 +28,6 @@ $p = Get-CreativeDirection -BaseText $base -LocalDate $date -CreativeRoll 10 -Pr
 Assert-Creative ($p.Contains('without involving the reference person') -and $p.Contains('Choose another direction freely')) 'Sexuality is optional and need not involve the reference person'
 $p = Get-CreativeDirection -BaseText $base
 Assert-Creative ($p.StartsWith($base.TrimEnd())) 'Default randomized invocation'
+$r = Get-CreativeDirection -BaseText $base -LocalDate $date -CreativeRoll 10 -PresenceRoll 0 -AsRecord
+Assert-Creative ($r.CreativeMode -eq 'sexuality' -and $r.PresenceMode -eq 'discoverable' -and $r.Text.Contains('Creative nudge:')) 'recorded modes match selected instructions'
 Write-Output 'Creative direction tests PASS (offline)'

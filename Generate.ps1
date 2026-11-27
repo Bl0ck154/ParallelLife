@@ -15,29 +15,40 @@ function Get-CreativeDirection {
         [Parameter(Mandatory)][string]$BaseText,
         [datetime]$LocalDate = [datetime]::Now,
         [ValidateRange(0,99)][int]$CreativeRoll = (Get-Random -Minimum 0 -Maximum 100),
-        [ValidateRange(0,99)][int]$PresenceRoll = (Get-Random -Minimum 0 -Maximum 100)
+        [ValidateRange(0,99)][int]$PresenceRoll = (Get-Random -Minimum 0 -Maximum 100),
+        [switch]$AsRecord
     )
     $dateText = $LocalDate.ToString('yyyy-MM-dd (dddd)', [Globalization.CultureInfo]::InvariantCulture)
     $parts = @($BaseText.TrimEnd(), "Local calendar date: $dateText. This is optional creative context, not a required theme. Do not invent a holiday.")
+    $creativeMode = 'free'; $presenceMode = 'free'
     # Most runs have no specific artistic nudge. The others vary creative energy,
     # not the allowable subject matter.
     if ($CreativeRoll -lt 10) {
+        $creativeMode = 'unhinged'
         $parts += 'Creative nudge: be delightfully unhinged. Push an unexpectedly playful or beautifully absurd idea without disturbing imagery.'
     } elseif ($CreativeRoll -lt 18) {
+        $creativeMode = 'sexuality'
         $parts += 'Creative nudge: sexuality and non-explicit adult sexual themes are open creative territory if they inspire an original idea. This may concern other fictional adult characters or the atmosphere and subject of the scene, without involving the reference person. Choose another direction freely if it works better.'
     } elseif ($CreativeRoll -lt 25) {
+        $creativeMode = 'location'
         $parts += 'Creative nudge: let a strongly imagined sense of place shape the composition, drawing on any city, country, culture or invented world. A caption is never required.'
     } elseif ($CreativeRoll -lt 32) {
+        $creativeMode = 'occasion'
         $parts += 'Creative nudge: consider whether a genuinely known occasion around the local date offers an interesting premise. If not, invent freely.'
     } elseif ($CreativeRoll -lt 40) {
+        $creativeMode = 'novelty'
         $parts += 'Creative nudge: depart sharply from the recent visual language and storytelling approach. Invent a new aesthetic rather than choosing from a list.'
     }
     if ($PresenceRoll -lt 20) {
+        $presenceMode = 'discoverable'
         $parts += 'Composition nudge: integrate the reference person as a subtle, discoverable part of a wider scene. Preserve their identity, but let the world share the attention.'
     } elseif ($PresenceRoll -lt 30) {
+        $presenceMode = 'shared-focus'
         $parts += 'Composition nudge: give the scene or other characters meaningful visual weight alongside the reference person.'
     }
-    $parts -join ([Environment]::NewLine + [Environment]::NewLine)
+    $assembled = $parts -join ([Environment]::NewLine + [Environment]::NewLine)
+    if ($AsRecord) { return [pscustomobject]@{Text=$assembled;CreativeMode=$creativeMode;PresenceMode=$presenceMode} }
+    $assembled
 }
 
 function Assert-PlainPath([string]$Path) {
@@ -328,10 +339,14 @@ function Invoke-Worker {
         $display = Get-ParallelDisplaySize
         if ($display.Width -lt 1 -or $display.Height -lt 1) { throw 'Invalid display size.' }
         $recent = @($latest | Select-Object -First 30 | Select-Object concept,favorite,rating)
-        $director = Get-CreativeDirection -BaseText ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Director.md')))
+        $baseDirector = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Director.md'))
+        $direction = Get-CreativeDirection -BaseText $baseDirector -AsRecord
+        $director = $direction.Text
+        $clock = [Diagnostics.Stopwatch]::StartNew()
         if (Test-Cancel $jobDir) { throw [OperationCanceledException]::new() }
         $result = Invoke-ParallelCodex -JobDir $jobDir -DirectorText $director -References $refs -HistoryJson (ConvertTo-Json -InputObject $recent -Depth 4 -Compress) -Width $display.Width -Height $display.Height -CodexPath $settings.codexPath -TimeoutSeconds 600
         if (Test-Cancel $jobDir) { throw [OperationCanceledException]::new() }
+        $generationSeconds = [math]::Round($clock.Elapsed.TotalSeconds,1)
         $stage = 'generated image validation'
         if ($result -isnot [pscustomobject] -or $result.Concept -isnot [string] -or [string]::IsNullOrWhiteSpace($result.Concept) -or $result.Concept.Length -gt 600) { throw 'Invalid generation metadata.' }
         $source = Get-ManagedImagePath $result.ImagePath $jobDir
@@ -349,6 +364,22 @@ function Invoke-Worker {
         $applied = $true
         $stage = 'history persistence'
         $record = [pscustomobject]@{id=$JobId;createdUtc=[DateTime]::UtcNow.ToString('o');concept=$result.Concept;imageFile=($JobId+'.jpg');favorite=$false;rating=$null;width=$size.Width;height=$size.Height}
+        # Optional local metadata belongs to this image and follows its retention.
+        # No reference paths, raw CLI output or prior history are persisted here.
+        $reported = $null
+        if ($result.PSObject.Properties['ImagePrompt'] -and $result.ImagePrompt -is [string] -and
+            -not [string]::IsNullOrWhiteSpace($result.ImagePrompt) -and $result.ImagePrompt.Length -le 4000) {
+            $reported = $result.ImagePrompt
+        }
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $directorVersion = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($baseDirector))).Replace('-','').ToLowerInvariant() }
+        finally { $sha.Dispose() }
+        $record | Add-Member -NotePropertyName generation -NotePropertyValue ([pscustomobject]@{
+            creativeMode=$direction.CreativeMode;presenceMode=$direction.PresenceMode
+            directorPrompt=$director;directorVersion=$directorVersion
+            reportedImagePrompt=$reported;generationSeconds=$generationSeconds
+            referenceCount=$refs.Count;displayWidth=$display.Width;displayHeight=$display.Height
+        })
         $all = @($record) + $history
         $kept = @(Get-Retention $all $settings.maxHistory $JobId)
         Write-JsonAtomic (Join-Path $DataRoot 'history.json') $kept

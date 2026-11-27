@@ -83,7 +83,7 @@ try {
         param([string]$Executable, [string[]]$Arguments, [string]$JobDir, [string]$Prompt, [int]$TimeoutSeconds, [switch]$CaptureThread)
         $script:calls++
         $script:seen = @{ Args=$Arguments; Prompt=$Prompt; Timeout=$TimeoutSeconds; Executable=$Executable }
-        $json = '{"concept":"Fresh concept"}'
+        $json = '{"concept":"Fresh concept","imagePrompt":"A synthetic image prompt"}'
         switch ($script:mode) {
             'malformed' { $json = '{invalid' }
             'outside' { $json = '{"imageFile":"..\escape.png","concept":"test"}'.Replace('\','\\') }
@@ -120,7 +120,7 @@ try {
     Assert-A ($result.Count -eq 1) 'exactly one output object'
     Assert-A ($result[0].ImagePath -ceq (Join-Path $p.JobDir 'wallpaper.png')) 'fixed job-local image'
     Assert-A ($result[0].Concept -ceq 'Fresh concept') 'concept'
-    Assert-A (@($result[0].PSObject.Properties).Count -eq 2) 'frozen return interface'
+    Assert-A (@($result[0].PSObject.Properties).Count -eq 3 -and $result[0].ImagePrompt -eq 'A synthetic image prompt') 'reported prompt returned'
     Assert-A ($script:calls -eq 1) 'single invocation'
     Assert-A ($script:seen.Prompt.StartsWith($p.DirectorText)) 'verbatim director'
     Assert-A ($script:seen.Prompt.Contains($p.HistoryJson)) 'history passed'
@@ -134,7 +134,7 @@ try {
         Assert-A ($script:seen.Prompt.Contains($encoded)) 'exact staged path supplied to native image tool'
     }
     $schema = [IO.File]::ReadAllText((Join-Path $p.JobDir 'codex-schema.json')) | ConvertFrom-Json
-    Assert-A (@($schema.properties.PSObject.Properties).Count -eq 1 -and $schema.required[0] -eq 'concept') 'concept only; no model-supplied output path'
+    Assert-A (@($schema.properties.PSObject.Properties).Count -eq 2 -and $schema.required -contains 'imagePrompt' -and $schema.required -contains 'concept') 'concept and reported image prompt; no output path'
     Assert-A ($script:seen.Args -contains 'default_permissions="parallel_life"') 'restricted permission profile'
     Assert-A ($script:seen.Args -contains '--json') 'official thread event mode'
     Assert-A ($script:seen.Args -notcontains 'danger-full-access') 'no bypass'

@@ -9,7 +9,7 @@ Base = Join-Path $env:LOCALAPPDATA 'ParallelLife'. Repo contains source only.
 - references/: 1–5 JPG/JPEG/PNG files. Fingerprint is SHA256 of sorted file SHA256 hashes joined by LF; consent invalid if fingerprint changes. No files outside this folder included. No reparse points.
 - wallpapers/: validated final images named by GUID job ID (jpg or png).
 - jobs/<GUID>/: transient inputs/output, cleared after completion when safe.
-- history.json: JSON array of records {id,createdUtc,concept,imageFile,favorite,rating,width,height}; rating is null, "like", or "dislike". imageFile is relative to wallpapers/ only. createdUtc is ISO 8601 UTC. Only worker writes history; UI feedback uses worker -Feedback mode.
+- history.json: JSON array of records {id,createdUtc,concept,imageFile,favorite,rating,width,height}; rating is null, "like", or "dislike". imageFile is relative to wallpapers/ only. createdUtc is ISO 8601 UTC. Only worker writes history; UI feedback uses worker -Feedback mode. New records may include generation (creativeMode,presenceMode,directorPrompt,directorVersion,reportedImagePrompt,generationSeconds,referenceCount,displayWidth,displayHeight). No raw CLI logs, reference paths or credentials; older records without metadata remain valid.
 - status.json: atomic JSON {jobId,state,message,updatedUtc,wallpaperFile}; state is idle/running/succeeded/failed/cancelled. No secrets or raw prompts. Single worker owns status.
 - logs/: minimal sanitized diagnostics, bounded retention.
 
@@ -19,7 +19,7 @@ The worker derives all these paths from -DataRoot; scheduled and UI callers pass
 Script defines function Invoke-ParallelCodex with named parameters:
 - JobDir (absolute), DirectorText (string), References (string[] of validated staged paths inside JobDir), HistoryJson (string), Width (int), Height (int), CodexPath (string, empty = PATH), TimeoutSeconds (int, default 600).
 - No other side effects except job-local output. Only official installed CLI, no credentials handling, no external fallback.
-- Return one PSCustomObject with ImagePath (absolute path under JobDir), Concept (nonempty string max 600 chars). Throw terminating error on failure; no partial success. If CLI cannot produce image, throw actionable error. Worker revalidates everything.
+- Return one PSCustomObject with ImagePath (absolute path under JobDir), Concept (nonempty string max 600 chars), and optional ImagePrompt (model-reported creative scene prompt or null, max 4000 chars; not independently verified). Throw terminating error on failure; no partial success. If CLI cannot produce image, throw actionable error. Worker revalidates everything.
 - The worker may request a one-image generation. No extra invocation to plan separate themes. Cancellation of worker via job-local cancel.request marker; bridge polls while process runs and terminates only its owned subprocess tree. Timeout bounded. No arbitrary command evaluation.
 - Write bridge tests with fake runner, no real calls by default.
 

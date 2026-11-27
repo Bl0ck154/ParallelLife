@@ -141,7 +141,7 @@ function Request-PLCancel([string]$Root, [guid]$JobId) {
     }
     return $true
 }
-function Get-PLCurrent([string]$Root) {
+function Get-PLHistory([string]$Root) {
     $path = Join-Path $Root 'history.json'
     if (-not [IO.File]::Exists($path)) { return }
     # Windows PowerShell 5.1 returns a JSON array as one pipeline object.
@@ -151,7 +151,9 @@ function Get-PLCurrent([string]$Root) {
     $parsed = ConvertFrom-Json -InputObject $raw
     $items = @($parsed | Where-Object { $null -ne $_ })
     if ($items.Count -eq 0) { return }
-    $item = $items | Sort-Object createdUtc -Descending | Select-Object -First 1
+    $items | Sort-Object createdUtc -Descending
+}
+function Resolve-PLWallpaper([string]$Root,$item) {
     $id = [guid]::Empty
     if (-not [guid]::TryParse([string]$item.id, [ref]$id)) { throw 'Invalid history ID.' }
     $file = [string]$item.imageFile
@@ -169,6 +171,112 @@ function Get-PLCurrent([string]$Root) {
         throw 'Unsafe wallpaper file.'
     }
     return [pscustomobject]@{ Record = $item; Path = $imagePath }
+}
+function Get-PLCurrent([string]$Root) {
+    $item = Get-PLHistory $Root | Select-Object -First 1
+    if ($null -ne $item) { Resolve-PLWallpaper $Root $item }
+}
+function Get-PLGenerationDetails($Record) {
+    $text = @("Concept: $($Record.concept)", "Created: $($Record.createdUtc)")
+    if ($Record.PSObject.Properties['generation'] -and $Record.generation -is [pscustomobject]) {
+        $g = $Record.generation
+        foreach ($name in @('creativeMode','presenceMode','generationSeconds','referenceCount','displayWidth','displayHeight','directorVersion')) {
+            if ($g.PSObject.Properties[$name]) { $text += "${name}: $($g.$name)" }
+        }
+        $reported = if ($g.PSObject.Properties['reportedImagePrompt'] -and $g.reportedImagePrompt -is [string] -and $g.reportedImagePrompt) { $g.reportedImagePrompt } else { 'Not available.' }
+        $text += '', 'Image prompt (reported by Codex, not independently verified):', $reported
+        if ($g.PSObject.Properties['directorPrompt'] -and $g.directorPrompt -is [string]) {
+            $text += '', 'Creative instructions actually sent:', $g.directorPrompt
+        }
+    } else { $text += '', 'Prompt not recorded for this older image.' }
+    $text -join [Environment]::NewLine
+}
+function Show-PLGallery([string]$Root,$Owner,[switch]$CheckOnly) {
+    $records = @(Get-PLHistory $Root)
+    $dialog = New-Object Windows.Forms.Form
+    $dialog.Text = 'ParallelLife Gallery'; $dialog.StartPosition = 'CenterParent'
+    $dialog.ClientSize = New-Object Drawing.Size(900,650)
+    $dialog.MinimumSize = New-Object Drawing.Size(680,480)
+    $split = New-Object Windows.Forms.SplitContainer
+    $split.Dock = 'Fill'; $split.Size = $dialog.ClientSize; $split.SplitterDistance = 245
+    $dialog.Controls.Add($split)
+    $list = New-Object Windows.Forms.ListBox
+    $list.Dock = 'Fill'; $list.HorizontalScrollbar = $true
+    $list.AccessibleName = 'Saved generations'
+    $split.Panel1.Controls.Add($list)
+    $right = New-Object Windows.Forms.TableLayoutPanel
+    $right.Dock = 'Fill'; $right.RowCount = 3; $right.ColumnCount = 1
+    [void]$right.RowStyles.Add((New-Object Windows.Forms.RowStyle('Percent',55)))
+    [void]$right.RowStyles.Add((New-Object Windows.Forms.RowStyle('Percent',45)))
+    [void]$right.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',42)))
+    $split.Panel2.Controls.Add($right)
+    $image = New-Object Windows.Forms.PictureBox
+    $image.Dock = 'Fill'; $image.SizeMode = 'Zoom'
+    $right.Controls.Add($image,0,0)
+    $details = New-Object Windows.Forms.TextBox
+    $details.Multiline = $true; $details.ReadOnly = $true; $details.ScrollBars = 'Vertical'; $details.Dock = 'Fill'
+    $details.AccessibleName = 'Generation details and prompts'
+    $right.Controls.Add($details,0,1)
+    $buttons = New-Object Windows.Forms.FlowLayoutPanel
+    $buttons.Dock = 'Fill'
+    $right.Controls.Add($buttons,0,2)
+    $copy = New-Object Windows.Forms.Button; $copy.Text = 'Copy details'; $copy.AutoSize = $true
+    $save = New-Object Windows.Forms.Button; $save.Text = 'Save copy'; $save.AutoSize = $true
+    $folder = New-Object Windows.Forms.Button; $folder.Text = 'Open folder'; $folder.AutoSize = $true
+    $buttons.Controls.AddRange(@($copy,$save,$folder))
+    foreach ($r in $records) {
+        $label = [string]$r.createdUtc
+        if ($label.Length -gt 16) { $label = $label.Substring(0,16).Replace('T',' ') }
+        [void]$list.Items.Add($label + '  ' + [string]$r.concept)
+    }
+    $details.Text = 'No saved images.'
+    $save.Enabled = $false; $copy.Enabled = $false
+    $list.Add_SelectedIndexChanged({
+        if ($image.Image) { $image.Image.Dispose(); $image.Image = $null }
+        $save.Enabled = $false
+        if ($list.SelectedIndex -lt 0) { $details.Text = 'No selection.'; $copy.Enabled = $false; return }
+        $r = $records[$list.SelectedIndex]
+        $details.Text = Get-PLGenerationDetails $r
+        $copy.Enabled = $true
+        try {
+            $entry = Resolve-PLWallpaper $Root $r
+            $stream = [IO.File]::Open($entry.Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+            try {
+                $source = [Drawing.Image]::FromStream($stream)
+                try { $image.Image = New-Object Drawing.Bitmap($source) } finally { $source.Dispose() }
+            } finally { $stream.Dispose() }
+            $save.Enabled = $true
+        } catch { $details.Text += [Environment]::NewLine + 'Image unavailable.' }
+    })
+    $copy.Add_Click({ try { if ($details.Text) { [Windows.Forms.Clipboard]::SetText($details.Text) } } catch { [void][Windows.Forms.MessageBox]::Show($dialog,'Could not copy details.') } })
+    $folder.Add_Click({ try { $dir = Join-Path $Root 'wallpapers'; Assert-PLDirectory $dir; Invoke-Item -LiteralPath $dir } catch { [void][Windows.Forms.MessageBox]::Show($dialog,'Wallpaper folder unavailable.') } })
+    $save.Add_Click({
+        $picker = New-Object Windows.Forms.SaveFileDialog
+        try {
+            $entry = Resolve-PLWallpaper $Root $records[$list.SelectedIndex]
+            $ext = [IO.Path]::GetExtension($entry.Path)
+            $picker.InitialDirectory = [Environment]::GetFolderPath([Environment+SpecialFolder]::MyPictures)
+            $picker.FileName = [IO.Path]::GetFileName($entry.Path)
+            $picker.Filter = if ($ext -eq '.jpg') { 'JPEG image|*.jpg' } else { 'PNG image|*.png' }
+            $picker.OverwritePrompt = $true
+            if ($picker.ShowDialog($dialog) -eq 'OK') {
+                if ([IO.Path]::GetExtension($picker.FileName) -ine $ext) { throw 'Keep the original image extension.' }
+                # Copies are deliberately outside managed storage, never replace a managed image.
+                $prefix = [IO.Path]::GetFullPath($Root).TrimEnd([char[]]'\/') + [IO.Path]::DirectorySeparatorChar
+                if ([IO.Path]::GetFullPath($picker.FileName).StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)) { throw 'Choose a folder outside ParallelLife.' }
+                [IO.File]::Copy($entry.Path,$picker.FileName,$true)
+            }
+        } catch { [void][Windows.Forms.MessageBox]::Show($dialog,$_.Exception.Message) }
+        finally { $picker.Dispose() }
+    })
+    try {
+        if ($list.Items.Count -gt 0) { $list.SelectedIndex = 0 }
+        if ($CheckOnly) { $dialog.CreateControl(); $dialog.PerformLayout(); return }
+        [void]$dialog.ShowDialog($Owner)
+    } finally {
+        if ($image.Image) { $image.Image.Dispose() }
+        $dialog.Dispose()
+    }
 }
 function Read-PLStatus([string]$Root) {
     $path = Join-Path $Root 'status.json'
@@ -510,9 +618,7 @@ try {
     })
     $openGallery.Add_Click({
         try {
-            $dir = Join-Path $DataRoot 'wallpapers'
-            Assert-PLDirectory $dir
-            Invoke-Item -LiteralPath $dir
+            Show-PLGallery $DataRoot $form
         } catch { Show-PLError $_.Exception.Message }
     })
     $consent.Add_Click({
@@ -599,7 +705,8 @@ try {
             $form.CreateControl()
             $form.PerformLayout()
             if ($generate.Text -ne 'Generate' -or $layout.Controls.Count -ne 8) { throw 'Unexpected form structure.' }
-            Write-Output 'WinForms construction and layout PASS'
+            Show-PLGallery $DataRoot $form -CheckOnly
+            Write-Output 'WinForms construction and layout PASS (including gallery)'
         } else { [void]$form.ShowDialog() }
     } finally {
         $timer.Dispose()

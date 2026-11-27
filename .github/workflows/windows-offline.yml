@@ -7,6 +7,7 @@ on:
       - lead/native-codex-20261127
       - lead/local-simplify
       - lead/creative-variety-20261127
+      - lead/gallery-history
 jobs:
   offline:
     runs-on: windows-2022
@@ -29,14 +30,19 @@ jobs:
       - name: Agent A
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Test-A.ps1
       - name: Agent B
+        if: ${{ !cancelled() }}
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Test-B.ps1
       - name: Agent C
+        if: ${{ !cancelled() }}
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Test-C.ps1
       - name: Agent D
+        if: ${{ !cancelled() }}
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Test-D.ps1
       - name: Integrated smoke
+        if: ${{ !cancelled() }}
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Test-Integration.ps1
       - name: Actual WinForms construction
+        if: ${{ !cancelled() }}
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'ParallelLife form smoke'
           powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File App.ps1 -DataRoot $root -CheckUi

@@ -69,7 +69,7 @@ function Invoke-ParallelCodexProcess {
     $b = [Drawing.Bitmap]::new(80,60)
     try { $b.Save((Join-Path $dir 'call_1.png'),[Drawing.Imaging.ImageFormat]::Png) }
     finally { $b.Dispose() }
-    [IO.File]::WriteAllText((Join-Path $JobDir 'result.json'),'{"concept":"Offline integration concept"}')
+    [IO.File]::WriteAllText((Join-Path $JobDir 'result.json'),'{"concept":"Offline integration concept","imagePrompt":"Synthetic scene prompt"}')
     $threadId
 }
 '@ | Add-Content -LiteralPath (Join-Path $fixture 'Codex.ps1') -Encoding UTF8
@@ -78,10 +78,13 @@ function Invoke-ParallelCodexProcess {
     $current = Get-PLCurrent $data
     Assert-Integration ($current.Record.id -eq $id -and $current.Record.width -eq 80 -and $current.Record.height -eq 45) 'UI reads cropped wallpaper and history'
     Assert-Integration ((Read-PLStatus $data).state -eq 'succeeded') 'successful status'
+    Assert-Integration ($current.Record.generation.reportedImagePrompt -eq 'Synthetic scene prompt' -and (Get-PLGenerationDetails $current.Record) -match 'Synthetic scene prompt') 'saved reported prompt reaches gallery details'
     Assert-Integration ((Run-Integration @('-Mode','Feedback','-FeedbackId',$id,'-Rating','favorite')) -eq 0) 'feedback uses worker'
     Assert-Integration ((Get-PLCurrent $data).Record.favorite) 'favorite visible to UI'
     Assert-Integration ((Run-Integration @('-Mode','Scheduled')) -eq 0) 'disabled scheduled invocation is a no-op'
     Assert-Integration (@(Get-Content (Join-Path $root 'applied.txt')).Count -eq 1) 'only one wallpaper application'
+    & $exe -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $fixture 'App.ps1') -DataRoot $data -CheckUi
+    Assert-Integration ($LASTEXITCODE -eq 0) 'gallery constructs with a real saved image'
     Write-Host 'Integration PASS (offline, no real Codex or desktop changes)'
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
