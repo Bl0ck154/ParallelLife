@@ -194,3 +194,5 @@ function Set-ParallelWallpaper {
     Remove-Item Env:\PARALLEL_B_TEST_BEHAVIOR -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $root -Recurse -Force
 }
+
+exit 0
