@@ -1,0 +1,207 @@
+# Offline tests. Run with Windows PowerShell 5.1; no live CLI/model/network.
+$ErrorActionPreference = 'Stop'
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'Codex.ps1')
+
+$windows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+if (-not $windows) {
+    # Portable fake-runner checks only; Windows path syntax and process-tree
+    # handling require Windows PowerShell. Do not change the production function.
+    function Get-ParallelCodexLocalPath {
+        param([string]$Path)
+        if (-not [IO.Path]::IsPathRooted($Path)) { throw 'Expected an absolute local path.' }
+        [IO.Path]::GetFullPath($Path)
+    }
+}
+
+function Assert-A {
+    param([bool]$Condition, [string]$Message)
+    if (-not $Condition) { throw "FAIL: $Message" }
+}
+function Assert-AThrows {
+    param([scriptblock]$Action, [string]$Expected)
+    $caught = $null
+    try { & $Action | Out-Null } catch { $caught = $_ }
+    if ($null -eq $caught -or $caught.Exception.Message -notmatch $Expected) {
+        throw "FAIL: expected $Expected; got $caught"
+    }
+}
+
+$base = Join-Path ([IO.Path]::GetTempPath()) ('ParallelLife A ' + [char]0x0416 + ' ' + [guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $base
+function New-AJob {
+    $dir = Join-Path $base ([guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType Directory -Path $dir
+    $refs = @()
+    foreach ($n in 1,2) {
+        $path = Join-Path $dir ("reference $n " + [char]0x0416 + '.png')
+        # The worker validates references; use only synthetic bytes in bridge tests.
+        [IO.File]::WriteAllBytes($path, [byte[]](1,2,3))
+        $refs += $path
+    }
+    @{
+        JobDir = $dir; DirectorText = "Unmodified director " + [char]0x0416
+        References = $refs; HistoryJson = '[{"concept":"old","rating":"like"}]'
+        Width = 1920; Height = 1080; TimeoutSeconds = 7; CodexPath = ''
+    }
+}
+try {
+    Assert-A ((ConvertTo-ParallelCodexArgument '') -ceq '""') 'empty argument quoting'
+    Assert-A ((ConvertTo-ParallelCodexArgument 'a b\') -ceq '"a b\\"') 'trailing backslash quoting'
+    Assert-A ((ConvertTo-ParallelCodexArgument 'a"b') -ceq '"a\"b"') 'embedded quote quoting'
+    $p = New-AJob
+    $p.CodexPath = Join-Path $base 'missing\codex.exe'
+    Assert-AThrows { Invoke-ParallelCodex @p } 'official native codex.exe'
+    $fakeExe = Join-Path $base 'codex.exe'
+    [IO.File]::WriteAllBytes($fakeExe, [byte[]](0))
+    $p.CodexPath = $fakeExe
+    Assert-AThrows { Invoke-ParallelCodex @p } 'capability not verified'
+    Assert-A (-not (Test-Path (Join-Path $p.JobDir 'codex-schema.json'))) 'gate blocks before writes or process launch'
+
+    # Replace the gate and subprocess only within this offline test scope.
+    $originalProcess = (Get-Command Invoke-ParallelCodexProcess).ScriptBlock
+    function Assert-ParallelCodexCapability { param([string]$Executable) }
+    $script:mode = 'success'
+    $script:seen = $null
+    $script:calls = 0
+    function Invoke-ParallelCodexProcess {
+        param([string]$Executable, [string[]]$Arguments, [string]$JobDir, [string]$Prompt, [int]$TimeoutSeconds)
+        $script:calls++
+        $script:seen = @{ Args=$Arguments; Prompt=$Prompt; Timeout=$TimeoutSeconds; Executable=$Executable }
+        $json = '{"imageFile":"wallpaper.png","concept":"Fresh concept"}'
+        switch ($script:mode) {
+            'malformed' { $json = '{invalid' }
+            'outside' { $json = '{"imageFile":"..\escape.png","concept":"test"}'.Replace('\','\\') }
+            'absolute' { $json = '{"imageFile":"C:\\outside.png","concept":"test"}' }
+            'emptyConcept' { $json = '{"imageFile":"wallpaper.png","concept":" "}' }
+            'longConcept' { $json = '{"imageFile":"wallpaper.png","concept":"' + ('x' * 601) + '"}' }
+            'wrongType' { $json = '{"imageFile":"wallpaper.png","concept":123}' }
+            'extra' { $json = '{"imageFile":"wallpaper.png","concept":"test","extra":1}' }
+            'oversize' { $json = 'x' * 16385 }
+            'cancel' { [IO.File]::WriteAllText((Join-Path $JobDir 'cancel.request'),'') }
+            'timeout' { throw [TimeoutException]::new('Codex generation timed out.') }
+            'failure' { throw 'Codex CLI failed (exit 1).' }
+        }
+        if ($script:mode -ne 'noMetadata') {
+            [IO.File]::WriteAllText((Join-Path $JobDir 'result.json'),$json)
+        }
+        if ($script:mode -ne 'missingImage') {
+            $bytes = [byte[]](1,2,3)
+            if ($script:mode -eq 'emptyImage') { $bytes = [byte[]]@() }
+            [IO.File]::WriteAllBytes((Join-Path $JobDir 'wallpaper.png'),$bytes)
+        }
+    }
+
+    $p = New-AJob; $p.CodexPath = $fakeExe
+    $result = @(Invoke-ParallelCodex @p)
+    Assert-A ($result.Count -eq 1) 'exactly one output object'
+    Assert-A ($result[0].ImagePath -ceq (Join-Path $p.JobDir 'wallpaper.png')) 'fixed job-local image'
+    Assert-A ($result[0].Concept -ceq 'Fresh concept') 'concept'
+    Assert-A (@($result[0].PSObject.Properties).Count -eq 2) 'frozen return interface'
+    Assert-A ($script:calls -eq 1) 'single invocation'
+    Assert-A ($script:seen.Prompt.StartsWith($p.DirectorText)) 'verbatim director'
+    Assert-A ($script:seen.Prompt.Contains($p.HistoryJson)) 'history passed'
+    Assert-A ($script:seen.Prompt.Contains('1920x1080')) 'dimensions passed'
+    Assert-A ($script:seen.Timeout -eq 7) 'timeout passed'
+    Assert-A ($script:seen.Executable -ceq $fakeExe) 'native exe path passed'
+    Assert-A (@($script:seen.Args | Where-Object { $_ -eq '--image' }).Count -eq 2) 'two image flags'
+    foreach ($r in $p.References) { Assert-A ($script:seen.Args -contains $r) 'reference path preserved' }
+    Assert-A ($script:seen.Args -contains 'read-only') 'candidate sandbox'
+    Assert-A ($script:seen.Args -notcontains 'danger-full-access') 'no bypass'
+    Assert-AThrows { Invoke-ParallelCodex @p } 'Stale'
+
+    $cases = @{
+        malformed='malformed'; outside='invalid imageFile'; absolute='invalid imageFile';
+        emptyConcept='invalid imageFile'; longConcept='invalid imageFile'; wrongType='invalid imageFile';
+        extra='invalid imageFile'; oversize='invalid size'; noMetadata='metadata';
+        missingImage='job-local image'; emptyImage='empty image'; cancel='cancelled';
+        timeout='timed out'; failure='CLI failed'
+    }
+    foreach ($case in $cases.Keys) {
+        $script:mode = $case
+        $p = New-AJob; $p.CodexPath = $fakeExe
+        Assert-AThrows { Invoke-ParallelCodex @p } $cases[$case]
+    }
+    $script:mode = 'success'
+    $before = $script:calls
+    $p = New-AJob; $p.CodexPath = $fakeExe
+    [IO.File]::WriteAllText((Join-Path $p.JobDir 'cancel.request'),'')
+    Assert-AThrows { Invoke-ParallelCodex @p } 'cancelled'
+    $p = New-AJob; $p.CodexPath = $fakeExe
+    $sibling = $p.JobDir + '-outside'
+    $null = New-Item -ItemType Directory -Path $sibling
+    $outside = Join-Path $sibling 'ref.png'
+    [IO.File]::WriteAllBytes($outside,[byte[]](1))
+    $p.References = @($outside)
+    Assert-AThrows { Invoke-ParallelCodex @p } 'inside the job'
+    $p.References = @()
+    Assert-AThrows { Invoke-ParallelCodex @p } 'one to five'
+    $p = New-AJob; $p.CodexPath = $fakeExe
+    $p.References = @($p.References[0]) * 6
+    Assert-AThrows { Invoke-ParallelCodex @p } 'one to five'
+    $p = New-AJob; $p.CodexPath = $fakeExe
+    $p.References = @($p.References[0],$p.References[0])
+    Assert-AThrows { Invoke-ParallelCodex @p } 'Duplicate'
+    $p = New-AJob; $p.CodexPath = $fakeExe
+    $link = Join-Path $p.JobDir 'outside-link'
+    $linkCreated = $false
+    try {
+        $kind = if ($windows) { 'Junction' } else { 'SymbolicLink' }
+        $null = New-Item -ItemType $kind -Path $link -Target $sibling -ErrorAction Stop
+        $linkCreated = $true
+    } catch { Write-Output 'Reparse-point test SKIPPED: could not create synthetic link' }
+    if ($linkCreated) {
+        try {
+            $p.References = @((Join-Path $link 'ref.png'))
+            Assert-AThrows { Invoke-ParallelCodex @p } 'Reparse points'
+        } finally {
+            # Windows PowerShell 5.1 Remove-Item can throw on junctions.
+            # Nonrecursive directory deletion unlinks the junction only.
+            if ($windows) { [IO.Directory]::Delete($link, $false) }
+            else { Remove-Item -LiteralPath $link -Force }
+        }
+    }
+    $p = New-AJob; $p.CodexPath = $fakeExe; $p.HistoryJson = '{'
+    Assert-AThrows { Invoke-ParallelCodex @p } 'History'
+    Assert-A ($script:calls -eq $before) 'invalid jobs never launch'
+
+    # Real subprocess lifecycle against a synthetic PowerShell child, not Codex.
+    Set-Item Function:Invoke-ParallelCodexProcess $originalProcess
+    $p = New-AJob
+    $fakeScript = Join-Path $p.JobDir 'fake child.ps1'
+    $source = @'
+param([string]$Mode,[string]$Value)
+$reader = [IO.StreamReader]::new([Console]::OpenStandardInput(),[Text.Encoding]::UTF8)
+$inputText = $reader.ReadToEnd()
+if ($Mode -eq 'timeout') { Start-Sleep -Seconds 30; exit 0 }
+if ($Mode -eq 'cancel') {
+    [IO.File]::WriteAllText((Join-Path $PWD 'cancel.request'),'')
+    Start-Sleep -Seconds 30
+}
+if ($Mode -eq 'failure') { exit 19 }
+if ($Mode -eq 'spam') {
+    $line = 'x' * 1024
+    for ($i=0; $i -lt 1024; $i++) { [Console]::WriteLine($line); [Console]::Error.WriteLine($line) }
+}
+[IO.File]::WriteAllText((Join-Path $PWD 'child-result.txt'),($Value + '|' + $inputText))
+'@
+    [IO.File]::WriteAllText($fakeScript,$source)
+    $exe = if ($windows) { Join-Path $PSHOME 'powershell.exe' } else { Join-Path $PSHOME 'pwsh' }
+    $argsBase = @('-NoProfile','-NonInteractive')
+    if ($windows) { $argsBase += @('-ExecutionPolicy','Bypass') }
+    $argsBase += @('-File',$fakeScript)
+    $value = "argument with space " + [char]0x0416
+    $prompt = "prompt " + [char]0x0416
+    Invoke-ParallelCodexProcess -Executable $exe -Arguments ($argsBase + @('success',$value)) -JobDir $p.JobDir -Prompt $prompt -TimeoutSeconds 10
+    Assert-A (([IO.File]::ReadAllText((Join-Path $p.JobDir 'child-result.txt'))) -ceq ($value + '|' + $prompt)) 'Unicode/spaces and UTF-8 stdin round-trip'
+    Invoke-ParallelCodexProcess -Executable $exe -Arguments ($argsBase + @('spam',$value)) -JobDir $p.JobDir -Prompt $prompt -TimeoutSeconds 10
+    Assert-AThrows { Invoke-ParallelCodexProcess -Executable $exe -Arguments ($argsBase + @('failure',$value)) -JobDir $p.JobDir -Prompt $prompt -TimeoutSeconds 10 } 'exit 19'
+    if (-not $windows) {
+        Write-Output 'Test-A portable mock and subprocess I/O PASS; Windows paths and process-tree cancellation PENDING'
+        return
+    }
+    Assert-AThrows { Invoke-ParallelCodexProcess -Executable $exe -Arguments ($argsBase + @('timeout',$value)) -JobDir $p.JobDir -Prompt $prompt -TimeoutSeconds 1 } 'timed out'
+    Assert-AThrows { Invoke-ParallelCodexProcess -Executable $exe -Arguments ($argsBase + @('cancel',$value)) -JobDir $p.JobDir -Prompt $prompt -TimeoutSeconds 10 } 'cancelled'
+    Write-Output 'Test-A PASS (offline, no real Codex calls)'
+} finally {
+    Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
+}
