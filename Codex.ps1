@@ -48,12 +48,16 @@ function Get-ParallelCodexExecutable {
         }
     }
     if ([string]::IsNullOrWhiteSpace($CodexPath)) {
-        throw 'Codex CLI not found. Install/sign in to the official CLI and configure the native codex.exe path.'
+        $failure = [InvalidOperationException]::new('Codex CLI not found. Install/sign in to the official CLI and configure the native codex.exe path.')
+        $failure.Data['ParallelLifeCode'] = 'CodexNotFound'
+        throw $failure
     }
     $path = Get-ParallelCodexLocalPath $CodexPath
     if ([IO.Path]::GetFileName($path) -ine 'codex.exe' -or
         -not (Test-Path -LiteralPath $path -PathType Leaf)) {
-        throw 'CodexPath must point to the official native codex.exe, not a script or command shim.'
+        $failure = [InvalidOperationException]::new('CodexPath must point to the official native codex.exe, not a script or command shim.')
+        $failure.Data['ParallelLifeCode'] = 'CodexNotFound'
+        throw $failure
     }
     $path
 }
@@ -63,7 +67,9 @@ function Assert-ParallelCodexCapability {
     # Intentionally closed. Neither an installed executable nor image_generation=true
     # proves native image I/O respects the job-only filesystem boundary.
     # See docs/codex-verification.md. No setting/env var can bypass this.
-    throw 'Codex image capability not verified on Windows: job-only native image input/output isolation is unresolved. No photos were submitted. See docs/codex-verification.md.'
+    $failure = [InvalidOperationException]::new('Codex image capability not verified on Windows: job-only native image input/output isolation is unresolved. No photos were submitted. See docs/codex-verification.md.')
+    $failure.Data['ParallelLifeCode'] = 'CodexCapabilityUnverified'
+    throw $failure
 }
 
 function Stop-ParallelCodexProcess {

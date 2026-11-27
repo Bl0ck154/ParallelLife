@@ -27,9 +27,9 @@ function Get-PLSettings([string]$Root) {
     if ($s.schemaVersion -ne 1 -or $s.referenceConsent -isnot [bool] -or
         $s.autoEnabled -isnot [bool] -or $s.creativeFreedom -isnot [bool] -or
         $s.codexPath -isnot [string] -or $s.consentFingerprint -isnot [string] -or
-        $s.intervalHours -notin @(6,12,24,168) -or $s.dailyTime -isnot [string] -or
+        ($s.intervalHours -isnot [int] -and $s.intervalHours -isnot [long]) -or $s.intervalHours -notin @(6,12,24,168) -or $s.dailyTime -isnot [string] -or
         $s.dailyTime -notmatch '^(?:[01][0-9]|2[0-3]):[0-5][0-9]$' -or
-        $s.maxHistory -isnot [ValueType] -or $s.maxHistory -lt 1) {
+        ($s.maxHistory -isnot [int] -and $s.maxHistory -isnot [long]) -or $s.maxHistory -lt 1 -or $s.maxHistory -gt 100) {
         throw 'Invalid settings.json values.'
     }
     return $s
@@ -252,7 +252,7 @@ try {
 
     $form = New-Object Windows.Forms.Form
     $form.Text = 'ParallelLife'
-    $form.ClientSize = New-Object Drawing.Size(690, 605)
+    $form.ClientSize = New-Object Drawing.Size(690, 645)
     $form.MinimumSize = New-Object Drawing.Size(580, 600)
     $form.StartPosition = 'CenterScreen'
     $form.AutoScaleMode = 'Dpi'
@@ -260,10 +260,10 @@ try {
     $layout.Dock = 'Fill'
     $layout.Padding = New-Object Windows.Forms.Padding(12)
     $layout.ColumnCount = 1
-    $layout.RowCount = 7
+    $layout.RowCount = 8
     [void]$layout.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent',100)))
     [void]$layout.RowStyles.Add((New-Object Windows.Forms.RowStyle('Percent',100)))
-    foreach ($height in @(44,38,38,38,38,62)) {
+    foreach ($height in @(44,38,38,38,38,38,62)) {
         [void]$layout.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',$height)))
     }
     $form.Controls.Add($layout)
@@ -332,10 +332,14 @@ try {
     $time.AccessibleName = 'Daily local time HH:mm'
     $scheduleRow.Controls.Add($time)
     $saveSchedule = Add-PLButton $scheduleRow 'Save schedule' 115
+    $codexRow = New-PLRow 6
+    $chooseCodex = Add-PLButton $codexRow 'Choose Codex' 120
+    $resetCodex = Add-PLButton $codexRow 'Use PATH' 85
+    $codexLabel = Add-PLLabel $codexRow 'Codex: auto-detect'
     $status = New-Object Windows.Forms.Label
     $status.Dock = 'Fill'
     $status.Text = 'Ready.'
-    $layout.Controls.Add($status,0,6)
+    $layout.Controls.Add($status,0,7)
 
     function Show-PLError([string]$Message) {
         [void][Windows.Forms.MessageBox]::Show($form,$Message,'ParallelLife','OK','Warning')
@@ -438,6 +442,32 @@ try {
             Refresh-PLUI
         } catch { Show-PLError $_.Exception.Message }
     }
+    function Update-PLCodexLabel {
+        $codexLabel.Text = if ($settings.codexPath) { [string]$settings.codexPath } else { 'Codex: auto-detect' }
+    }
+    $chooseCodex.Add_Click({
+        $dialog = New-Object Windows.Forms.OpenFileDialog
+        try {
+            $dialog.Title = 'Select the installed native Codex CLI'
+            $dialog.Filter = 'Codex CLI (codex.exe)|codex.exe'
+            $dialog.CheckFileExists = $true
+            if ($dialog.ShowDialog($form) -eq 'OK') {
+                if ([IO.Path]::GetFileName($dialog.FileName) -ine 'codex.exe') { throw 'Select codex.exe, not a command shim.' }
+                $settings.codexPath = $dialog.FileName
+                Save-PLSettings $DataRoot $settings
+                Update-PLCodexLabel
+            }
+        } catch { Show-PLError $_.Exception.Message }
+        finally { $dialog.Dispose() }
+    })
+    $resetCodex.Add_Click({
+        try {
+            $settings.codexPath = ''
+            Save-PLSettings $DataRoot $settings
+            Update-PLCodexLabel
+        } catch { Show-PLError $_.Exception.Message }
+    })
+    Update-PLCodexLabel
     $generate.Add_Click({
         try {
             Update-PLConsent

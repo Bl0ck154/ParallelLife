@@ -315,6 +315,13 @@ function Invoke-Worker {
     } catch {
         $cancelled = (-not $applied -and $ownedJob -and (Test-Cancel $jobDir))
         $state = 'failed'; $message = "Worker failed during $stage."
+        if ($stage -eq 'generation') {
+            # Only known local bridge error codes become user-visible; never leak raw CLI output.
+            switch ($_.Exception.Data['ParallelLifeCode']) {
+                'CodexCapabilityUnverified' { $message = 'Codex image generation is not verified on Windows. No photos were submitted. See docs/codex-verification.md.' }
+                'CodexNotFound' { $message = 'Codex CLI not found. Choose the installed native codex.exe in the app.' }
+            }
+        }
         if ($cancelled) { $state = 'cancelled'; $message = 'Generation cancelled.' }
         if ($applied) { $previousWallpaper = [IO.Path]::GetFileName($archiveImage); $message = 'Wallpaper installed, but local state persistence failed.' }
         if ($statusOwned -and -not $previousWallpaper) {
