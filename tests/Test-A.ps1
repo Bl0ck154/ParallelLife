@@ -209,6 +209,13 @@ if ($Mode -eq 'cancel') {
     Start-Sleep -Seconds 30
 }
 if ($Mode -eq 'failure') { exit 19 }
+if ($Mode -eq 'badconfig') { [Console]::Error.WriteLine('Error loading config.toml: private data must never appear'); exit 2 }
+if ($Mode -eq 'sandbox') { [Console]::Error.WriteLine('Windows sandbox setup failed: private data must never appear'); exit 1 }
+if ($Mode -eq 'quota') {
+    [Console]::WriteLine('{"type":"thread.started","thread_id":"12345678-1234-1234-1234-123456789abc"}')
+    [Console]::WriteLine('{"type":"turn.failed","error":{"message":"HTTP 429: private data must never appear"}}')
+    exit 1
+}
 if ($Mode -eq 'thread') { [Console]::WriteLine('{"type":"thread.started","thread_id":"12345678-1234-1234-1234-123456789abc"}'); [Console]::WriteLine('discard subsequent output') }
 if ($Mode -eq 'spam') {
     $line = 'x' * 1024
@@ -227,6 +234,13 @@ if ($Mode -eq 'spam') {
     Assert-A (([IO.File]::ReadAllText((Join-Path $p.JobDir 'child-result.txt'))) -ceq ($value + '|' + $prompt)) 'Unicode/spaces and UTF-8 stdin round-trip'
     Invoke-ParallelCodexProcess -Executable $exe -Arguments ($argsBase + @('spam',$value)) -JobDir $p.JobDir -Prompt $prompt -TimeoutSeconds 10
     Assert-AThrows { Invoke-ParallelCodexProcess -Executable $exe -Arguments ($argsBase + @('failure',$value)) -JobDir $p.JobDir -Prompt $prompt -TimeoutSeconds 10 } 'exit 19'
+    foreach ($case in @(@('badconfig','before session start','configuration'),@('sandbox','before session start','sandbox'),@('quota','after session start','rate limit'))) {
+        $caught = $null
+        try { Invoke-ParallelCodexProcess -Executable $exe -Arguments ($argsBase + @($case[0],$value)) -JobDir $p.JobDir -Prompt $prompt -TimeoutSeconds 10 -CaptureThread }
+        catch { $caught = $_.Exception }
+        Assert-A ($null -ne $caught -and $caught.Message.Contains($case[1]) -and $caught.Message.Contains($case[2]) -and
+                  -not $caught.Message.Contains('private data')) 'safe real-subprocess diagnostic'
+    }
     $id = Invoke-ParallelCodexProcess -Executable $exe -Arguments ($argsBase + @('thread',$value)) -JobDir $p.JobDir -Prompt $prompt -TimeoutSeconds 10 -CaptureThread
     Assert-A ($id -eq '12345678-1234-1234-1234-123456789abc') 'subprocess JSONL thread capture'
     if (-not $windows) {

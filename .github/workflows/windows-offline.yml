@@ -6,6 +6,7 @@ on:
       - lead/integration-20261127
       - lead/native-codex-20261127
       - lead/local-simplify
+      - lead/codex-diagnostics
 jobs:
   offline:
     runs-on: windows-2022

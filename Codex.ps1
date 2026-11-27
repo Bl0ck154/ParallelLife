@@ -196,6 +196,35 @@ function Stop-ParallelCodexProcess {
     }
 }
 
+# Classify only failure evidence; never include raw CLI/model text in status.
+function Get-ParallelCodexFailureCategory {
+    param([string]$Message)
+    if ($Message -match '(?i)unexpected argument|unrecognized (?:option|argument)|unknown (?:flag|field)|error loading config|invalid (?:configuration|toml)|failed to (?:load|parse) config|undefined profile') { return 'configuration' }
+    if ($Message -match '(?i)(?:sandbox.{0,120}(?:setup|elevat|denied|failed|not supported|unavailable|permission|requires)|(?:failed|unable|cannot).{0,120}sandbox|access is denied|os error 5\b)') { return 'sandbox' }
+    if ($Message -match '(?i)rate.limit|usage.limit|quota.exceeded|insufficient.quota|too many requests|(?:status|http|error)[ :="]+429\b') { return 'quota' }
+    if ($Message -match '(?i)unauthorized|invalid.token|authentication failed|(?:status|http|error)[ :="]+401\b|not logged in') { return 'authentication' }
+    if ($Message -match '(?i)image.generation.{0,100}(?:unavailable|unsupported|not supported|not enabled)|model.{0,100}(?:not found|not supported)|model_not_found') { return 'capability' }
+    if ($Message -match '(?i)connection refused|connection reset|dns|network error|service unavailable|overloaded|(?:status|http|error)[ :="]+(?:502|503|504)\b') { return 'network' }
+    'unknown'
+}
+function New-ParallelCodexProcessFailure {
+    param([int]$ExitCode,[string]$Category,[bool]$ThreadStarted)
+    $phase = if ($ThreadStarted) { 'after session start' } else { 'before session start' }
+    $detail = switch ($Category) {
+        configuration { 'CLI rejected its arguments or configuration.' }
+        sandbox { 'CLI reported a Windows sandbox or access failure.' }
+        quota { 'CLI reported a usage limit or rate limit.' }
+        authentication { 'CLI reported an authentication error.' }
+        capability { 'CLI reported an unavailable model or image capability.' }
+        network { 'CLI reported a connection or service error.' }
+        default { 'No recognized cause was reported.' }
+    }
+    $message = "Codex failed (exit $ExitCode, $phase). $detail"
+    $failure = New-ParallelCodexError 'CodexFailed' $message
+    $failure.Data['ParallelLifeDiagnostic'] = $message
+    $failure
+}
+
 function Invoke-ParallelCodexProcess {
     param([string]$Executable, [string[]]$Arguments, [string]$JobDir,
           [string]$Prompt, [int]$TimeoutSeconds, [switch]$CaptureThread)
@@ -217,39 +246,72 @@ function Invoke-ParallelCodexProcess {
         $clock = [Diagnostics.Stopwatch]::StartNew()
         if (-not $process.Start()) { throw 'Could not start Codex CLI.' }
         $started = $true
-        # Drain both pipes continuously, with no accumulation of prompts, images or diagnostics.
-        $firstLine = $null; $stdout = $null
-        if ($CaptureThread) { $firstLine = $process.StandardOutput.ReadLineAsync() }
-        else { $stdout = $process.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null) }
-        $stderr = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+        # Drain both streams even on failure. Retain only a fixed diagnostic
+        # category and thread ID, not model text, prompts, paths or image data.
+        $out = $process.StandardOutput.ReadLineAsync()
+        $err = $process.StandardError.ReadLineAsync()
         $bytes = [Text.Encoding]::UTF8.GetBytes($Prompt)
-        $inputStream = $process.StandardInput.BaseStream
-        $write = $inputStream.WriteAsync($bytes, 0, $bytes.Length)
+        $write = $process.StandardInput.BaseStream.WriteAsync($bytes, 0, $bytes.Length)
         $closed = $false
         $threadId = ''
+        $category = 'unknown'
+        $exitSeen = $null
         while ($true) {
-            if ($CaptureThread -and $firstLine.IsCompleted -and $null -eq $stdout) {
-                if ($firstLine.IsFaulted -or $firstLine.IsCanceled) { throw 'Could not read Codex thread event.' }
-                if ($firstLine.Result) { $threadId = Get-ParallelCodexThreadId $firstLine.Result }
-                # Discard subsequent JSONL, including any inline image bytes.
-                $stdout = $process.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
+            $progress = $false
+            # Limit each drain pass so cancellation and timeout are responsive.
+            for ($i = 0; $i -lt 128; $i++) {
+                if ($null -eq $out -or -not $out.IsCompleted) { break }
+                if ($out.IsFaulted -or $out.IsCanceled) { throw 'Could not read Codex output.' }
+                $line = $out.Result
+                if ($null -eq $line) { $out = $null; break }
+                $progress = $true
+                if ($CaptureThread -and $line.Length -le 16384 -and $line.StartsWith('{')) {
+                    try { $event = ConvertFrom-Json -InputObject $line -ErrorAction Stop } catch { $event = $null }
+                    if ($event -and $event.PSObject.Properties['type']) {
+                        if ($event.type -eq 'thread.started') {
+                            $id = Get-ParallelCodexThreadId $line
+                            if ($threadId -and $threadId -ne $id) { throw 'Unexpected second Codex thread.' }
+                            $threadId = $id
+                        } elseif ($event.type -in @('error','turn.failed') -or
+                                  ($event.type -eq 'item.completed' -and $event.PSObject.Properties['item'] -and
+                                   $event.item.PSObject.Properties['type'] -and $event.item.type -eq 'error')) {
+                            $found = Get-ParallelCodexFailureCategory $line
+                            if ($found -ne 'unknown') { $category = $found }
+                        }
+                    }
+                }
+                $out = $process.StandardOutput.ReadLineAsync()
+            }
+            for ($i = 0; $i -lt 128; $i++) {
+                if ($null -eq $err -or -not $err.IsCompleted) { break }
+                if ($err.IsFaulted -or $err.IsCanceled) { throw 'Could not read Codex diagnostics.' }
+                $line = $err.Result
+                if ($null -eq $line) { $err = $null; break }
+                $progress = $true
+                if ($line.Length -le 16384) {
+                    $found = Get-ParallelCodexFailureCategory $line
+                    if ($found -ne 'unknown') { $category = $found }
+                }
+                $err = $process.StandardError.ReadLineAsync()
             }
             if (Test-Path -LiteralPath $cancel) { throw [OperationCanceledException]::new('Codex generation cancelled.') }
             if ($clock.Elapsed.TotalSeconds -ge $TimeoutSeconds) { throw (New-ParallelCodexError 'CodexTimeout' 'Codex generation timed out.') }
             if (-not $closed -and $write.IsCompleted) {
-                if ($write.IsFaulted -or $write.IsCanceled) { throw 'Codex did not accept the generation request.' }
-                $process.StandardInput.Close()
-                $closed = $true
+                if (-not $write.IsFaulted -and -not $write.IsCanceled) {
+                    $process.StandardInput.Close()
+                    $closed = $true
+                }
             }
-            if ($process.WaitForExit(100)) { break }
+            if ($process.HasExited) {
+                if ($null -eq $exitSeen) { $exitSeen = $clock.ElapsedMilliseconds }
+                if (($null -eq $out -and $null -eq $err) -or $clock.ElapsedMilliseconds - $exitSeen -gt 2000) { break }
+            }
+            if (-not $progress) { Start-Sleep -Milliseconds 20 }
         }
-        if ($process.ExitCode -ne 0) { throw (New-ParallelCodexError 'CodexFailed' "Codex CLI failed (exit $($process.ExitCode)). Check local CLI sign-in and image availability.") }
+        if ($process.ExitCode -ne 0) { throw (New-ParallelCodexProcessFailure $process.ExitCode $category ([bool]$threadId)) }
         if (-not $closed) { throw 'Codex exited before accepting the generation request.' }
         if ($CaptureThread) {
-            if (-not $threadId) {
-                if (-not $firstLine.Wait(1000)) { throw 'Missing Codex thread event.' }
-                $threadId = Get-ParallelCodexThreadId $firstLine.Result
-            }
+            if (-not $threadId) { throw (New-ParallelCodexProcessFailure 0 $category $false) }
             $threadId
         }
     } finally {
