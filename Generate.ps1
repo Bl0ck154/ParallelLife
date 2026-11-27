@@ -15,7 +15,9 @@ function Get-CreativeDirection {
         [Parameter(Mandatory)][string]$BaseText,
         [datetime]$LocalDate = [datetime]::Now,
         [ValidateRange(0,99)][int]$CreativeRoll = (Get-Random -Minimum 0 -Maximum 100),
-        [ValidateRange(0,99)][int]$PresenceRoll = (Get-Random -Minimum 0 -Maximum 100)
+        [ValidateRange(0,99)][int]$PresenceRoll = (Get-Random -Minimum 0 -Maximum 100),
+        [ValidateRange(0,99)][int]$SeasonRoll = (Get-Random -Minimum 0 -Maximum 100),
+        [ValidateRange(0,99)][int]$DetailRoll = (Get-Random -Minimum 0 -Maximum 100)
     )
     $dateText = $LocalDate.ToString('yyyy-MM-dd (dddd)', [Globalization.CultureInfo]::InvariantCulture)
     $parts = @($BaseText.TrimEnd(), "Local calendar date: $dateText. This is optional creative context, not a required theme. Do not invent a holiday.")
@@ -36,6 +38,19 @@ function Get-CreativeDirection {
         $parts += 'Composition nudge: integrate the reference person as a subtle, discoverable part of a wider scene. Preserve their identity, but let the world share the attention.'
     } elseif ($PresenceRoll -lt 30) {
         $parts += 'Composition nudge: give the scene or other characters meaningful visual weight alongside the reference person.'
+    }
+    # Independent overlays: a festive or richly detailed scene can also be
+    # unhinged, location-driven, romantic, or any other creative direction.
+    # This is a broad cultural festive window, not an assertion of local weather.
+    $festiveWindow = ($LocalDate.Month -eq 11 -and $LocalDate.Day -ge 25) -or
+        $LocalDate.Month -eq 12 -or ($LocalDate.Month -eq 1 -and $LocalDate.Day -le 7)
+    if ($festiveWindow -and $SeasonRoll -lt 45) {
+        $parts += 'Seasonal nudge: the Christmas and New Year festive period can inspire the atmosphere, story or fine details. Blend it creatively with the other directions, if any; do not default to a generic holiday portrait. Other themes remain welcome.'
+    } elseif (-not $festiveWindow -and $SeasonRoll -lt 15) {
+        $parts += 'Seasonal nudge: explore a genuinely relevant seasonal or cultural atmosphere, celebration or approaching occasion suggested by the calendar date. Combine it with the other directions when useful. Choose a different premise freely if nothing fits. Do not assume actual local weather.'
+    }
+    if ($DetailRoll -lt 25) {
+        $parts += 'Detail nudge: create an exceptionally rich, intricate image that rewards repeated viewing. Invent many meaningful small details and coherent textures, secondary stories and discoveries across the composition, including beyond the main subject. Favor visual craftsmanship over random clutter; preserve a coherent composition and readable wallpaper.'
     }
     $parts -join ([Environment]::NewLine + [Environment]::NewLine)
 }
