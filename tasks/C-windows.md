@@ -1,0 +1,3 @@
+# C — Native Windows integration
+
+Own Wallpaper.ps1, Schedule.ps1, tests/Test-C.ps1. Implement exact CONTRACT.md functions with built-in PowerShell/.NET/Win32 and Task Scheduler. No admin, installers or additional services. Primary screen size, apply wallpaper only, preserve old wallpaper/style on failure. Task for current interactive user only, interval options, missed run/logon, ignore parallel instances, no wake. Task calls worker entrypoint with explicit absolute paths. Test command construction and path quoting, disable/re-enable, invalid interval/time, mock apply failure; no real desktop/task changes by default. Document any Windows-only verification pending in PR. Push branch and open PR.

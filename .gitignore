@@ -1,0 +1,18 @@
+# Personal data and runtime files never belong in the repository
+/references/
+/wallpapers/
+/jobs/
+/logs/
+/settings.json
+/history.json
+/status.json
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.bmp
+*.log
+.env
+.env.*
+auth.json
+*.tmp

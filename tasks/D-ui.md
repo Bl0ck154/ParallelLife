@@ -1,0 +1,3 @@
+# D — Minimal UI
+
+Own App.ps1, Start.cmd, tests/Test-D.ps1. Single small WinForms window, preview current wallpaper, reference folder and explicit consent, generation/cancel/status, schedule toggle/interval, open gallery, feedback. Use contract subprocess and Schedule.ps1; mock when missing. No extra screens/frameworks/tray service, no category/scenario selectors, no AI calls directly. Save settings atomically. Keep UI responsive; cancellation only own manual job. Close does not stop independent scheduled job. Test command construction, consent invalidation, settings defaults and UI logic with fakes; real GUI acceptance pending if no Windows. Push branch and open PR.

@@ -1,0 +1,3 @@
+# B — Worker and data
+
+Own Generate.ps1 and tests/Test-B.ps1. Implement full CONTRACT.md worker modes. Use fake Invoke-ParallelCodex, Get-ParallelDisplaySize, Set-ParallelWallpaper for independent tests. Handle mutex, consent fingerprint, staged reference files, status, due/catch-up, cancellation, feedback, validated PNG/JPEG, aspect crop and retention. Use safe atomic writes, no generated code execution. Load Director.md and 30 recent descriptions/feedback only; no example scenarios or categories. Preserve wallpaper on generation/validation errors. Test corrupt image, traversal, missing consent, duplicate workers, missed schedule, settings, retention, feedback and no failure history. Keep compact. Push branch and open PR; report tests and blockers.
