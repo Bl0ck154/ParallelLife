@@ -2,7 +2,7 @@
 
 A tiny personal Windows wallpaper tool. Every generation is an original scene featuring the owner, based on their reference photographs. A locally installed, signed-in Codex CLI is the only intended AI entry point.
 
-**Status: integrated alpha (offline verification only).** The Windows UI, scheduler, worker and Codex bridge are implemented. The native image capability gate is deliberately closed; live generation is not available until it is resolved. See [Codex verification](docs/codex-verification.md).
+**Status: integrated alpha (offline verification only).** The Windows UI, scheduler, worker and Codex bridge are implemented. The native Codex image path is implemented; live generation on the owner PC has not yet been verified. See [Codex verification](docs/codex-verification.md).
 
 Start with [AGENTS.md](AGENTS.md), then [PLAN.md](PLAN.md) and [CONTRACT.md](CONTRACT.md). Parallel work packages are in [tasks/](tasks/README.md).
 
@@ -14,6 +14,6 @@ The application changes desktop wallpaper, not the Windows lock screen or screen
 
 Clone the repository on a Windows 10/11 PC and double-click `Start.cmd`. No build or separate runtime installation is needed for the interface. Use **References** to open the private local folder, then explicitly allow the selected photos. **Choose Codex** sets the installed native `codex.exe` if PATH discovery fails. All state is under `%LOCALAPPDATA%\ParallelLife`.
 
-The UI can be opened and settings inspected, but the current build intentionally fails before calling Codex image generation. Do not enable automatic generation until the capability gate is resolved. Real reference photos should stay on the owner PC. Do not treat successful mocked tests as a live-generation result.
+Install or update the official Codex CLI (0.163.0 or later), sign in with ChatGPT using `codex login`, and try a manual generation with nonpersonal reference images first. The bridge uses a restricted permission profile and Windows elevated sandbox backend; Codex may need its own sandbox setup. Do not enable automatic generation until a manual run succeeds. Real reference photos should stay on the owner PC. Do not treat successful mocked tests as a live-generation result.
 
 Update with `git pull` and reopen. To remove an enabled schedule, disable it in the UI before deleting the checkout. The development server does not run this application.

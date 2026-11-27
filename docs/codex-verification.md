@@ -1,8 +1,6 @@
-# Codex feasibility gate — Agent A
+# Codex native generation — verification
 
-Status: **BLOCKED for live reference generation**. The bridge and offline mock
-interface are implemented; the production gate deliberately fails before
-starting any generation or submitting a photo. No configuration switch bypasses it.
+**Native path implemented; live Windows acceptance pending.**
 
 ## Observations (2026-11-27)
 
@@ -37,68 +35,12 @@ Official references:
 - [v0.163.0 output path](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/ext/image-generation/src/artifact.rs)
 - [Official image generation skill](https://github.com/openai/codex/blob/main/codex-rs/skills/src/assets/samples/imagegen/SKILL.md)
 
-## Bridge
+## Implementation
 
-Codex.ps1 implements the frozen function and validates 1–5 staged reference
-paths, rejects stale outputs/reparse points, passes Director.md unchanged,
-dimensions and history in UTF-8 stdin, and accepts only a fixed job-local
-wallpaper.png and bounded result.json with imageFile and concept. The worker
-must still decode/validate the raster and enforce consent before invoking A.
-The bridge does not persist raw prompts or CLI diagnostic streams; returned errors are sanitized.
+- Official Codex CLI 0.163.0 or newer; existing ChatGPT sign-in stays in Codex. Local version and login-status checks reject unsupported versions or non-ChatGPT login. No credentials are read by the application.
+- The CLI's JSONL thread.started event identifies the new session. Native artifacts are stored under CODEX_HOME/generated_images/<thread-id>/<call-id>.png (the default CODEX_HOME on Windows is the user profile's .codex directory). The app copies one fresh PNG from exactly that session, validates it independently, and leaves original Codex files untouched. No model-selected paths or global artifact scan.
+- Restricted job-read permission profile, Windows elevated sandbox backend, approval never, no shell or apps, no paid API fallback. Native image output is saved by Codex itself. The tagged upstream extension_sandbox.rs exercises restricted reads; actual Windows sandbox support and image output still need owner-PC acceptance.
+- Run tests/Test-A.ps1 and tests/Test-Integration.ps1 with synthetic CLI/process fixtures. No live generation in CI.
+- First live test: official signed-in CLI, synthetic nonpersonal reference files, manual generation. Verify image output and restricted read behavior before using personal photos. If sandbox setup or account eligibility fails, diagnose rather than weakening permissions.
 
-A candidate CLI argument builder is present for offline mock tests, not a
-claim that it produces an image. It uses read-only sandbox, approval never,
-disables shell/unified exec/apps/hooks/web search, ignores user configuration
-and rules, sets the native image feature, and passes repeated --image arguments.
-The final metadata goes to --output-last-message. With the native save path
-unresolved this cannot yet meet the job-local output requirement; the gate
-is before process launch. Do not remove it merely to make the smoke green.
-Native codex.exe is resolved from an explicit path or PATH (including the
-usual official npm package layout); other shims require the actual exe path.
-
-## Tests
-
-Run on Windows from any directory:
-
-    powershell.exe -NoProfile -File tests/Test-A.ps1
-
-Tests replace the capability gate and subprocess with fake functions only
-within the test scope, check the unchanged real gate first, then exercise the
-production process runner with a synthetic PowerShell child. They do not call
-Codex, access personal data, use a network, or modify desktop settings.
-The fake image bytes are deliberately not a decodable raster (worker B owns
-image decoding). Actual results, 2026-11-27:
-
-- PowerShell 7.5.4 Linux (temporary official portable executable): both scripts
-  parsed successfully; argument quoting and full portable Test-A passed.
-- Portable Test-A covers fake runner argument construction, validation of
-  references and results, stale output, failure propagation, synthetic link
-  rejection, Unicode/spaces, UTF-8 stdin, nonzero child exit, and simultaneous
-  stdout/stderr draining using a synthetic PowerShell subprocess. The local
-  path helper is mocked only on Linux.
-- Windows PowerShell 5.1 path handling, real process-tree cancellation and
-  timeout cleanup remain pending; no accessible Windows host. Linux checks
-  do not prove Windows operation or real image generation.
-- No real generation, API charge, personal photo upload, service installation
-  or desktop change occurred. The temporary portable runtime was removed.
-- git diff --check: clean.
-
-## Required owner-PC acceptance
-
-1. Confirm actual CLI version, help, image_generation feature and official
-   signed-in provider. Do not read auth files, use an API key, or change auth.
-2. Establish documented job-only native image read/write isolation, including
-   the ability to write a generated image in the job directory without granting
-   arbitrary local access or moving/reading an untrusted external path.
-   Verify safe denial using synthetic files only; check output and subprocess
-   lifetime on Windows. If impossible, stop and report; no unofficial fallback.
-3. Only with explicit owner permission, run one synthetic reference generation
-   with the supported flags and observe actual path, native tool behavior,
-   quota/timeout outcome. A synthetic success does not authorize personal
-   references.
-4. Only after the gate is resolved in a reviewed change and the owner explicitly
-   consents, run a personal reference smoke locally, validate identity and
-   wallpaper application with the coordinator. Never send real photos from the
-   development server.
-
-No shared contract or other agent-owned file was edited.
+The earlier unconditional bridge gate is replaced by local preflight and narrow invocation. Real Windows acceptance is not established by offline tests.

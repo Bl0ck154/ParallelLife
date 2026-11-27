@@ -45,23 +45,32 @@ function Set-ParallelNativeWallpaper {
     Add-Content -LiteralPath (Join-Path $env:PARALLEL_INTEGRATION_ROOT 'applied.txt') -Value $Path
 }
 '@ | Add-Content -LiteralPath (Join-Path $fixture 'Wallpaper.ps1') -Encoding UTF8
-    Assert-Integration ((Run-Integration) -eq 1) 'unverified native capability fails closed'
+    Assert-Integration ((Run-Integration) -eq 1) 'invalid CLI fails closed'
     $status = Read-PLStatus $data
-    Assert-Integration ($status.state -eq 'failed' -and $status.message -match 'not verified.*No photos') 'actionable safe capability error reaches UI'
+    Assert-Integration ($status.state -eq 'failed' -and $status.message -match 'verify its version.*No photos') 'actionable safe capability error reaches UI'
     Assert-Integration (-not (Test-Path (Join-Path $root 'applied.txt'))) 'gate never applies an image'
     Assert-Integration (-not (Test-Path (Join-Path $data 'history.json'))) 'gate never records success'
     # Test-only override in the isolated fixture. No configuration switch or live bypass.
     @'
 
-function Assert-ParallelCodexCapability { param([string]$Executable) }
+function Invoke-ParallelCodexProbe {
+    param($Executable,$Arguments,$JobDir)
+    if ($Arguments -contains '--version') { return 'codex-cli 0.163.0' }
+    'Logged in using ChatGPT'
+}
+function Get-ParallelCodexHome { $env:PARALLEL_INTEGRATION_ROOT }
 function Invoke-ParallelCodexProcess {
-    param($Executable,$Arguments,$JobDir,$Prompt,$TimeoutSeconds)
+    param($Executable,$Arguments,$JobDir,$Prompt,$TimeoutSeconds,[switch]$CaptureThread)
     if ($TimeoutSeconds -ne 600 -or $Prompt -notmatch '160x90' -or
         @($Arguments | Where-Object { $_ -eq '--image' }).Count -ne 1) { throw 'Incorrect bridge invocation.' }
+    $threadId = [guid]::NewGuid().ToString('D')
+    $dir = Join-Path (Join-Path $env:PARALLEL_INTEGRATION_ROOT 'generated_images') $threadId
+    [void][IO.Directory]::CreateDirectory($dir)
     $b = [Drawing.Bitmap]::new(80,60)
-    try { $b.Save((Join-Path $JobDir 'wallpaper.png'),[Drawing.Imaging.ImageFormat]::Png) }
+    try { $b.Save((Join-Path $dir 'call_1.png'),[Drawing.Imaging.ImageFormat]::Png) }
     finally { $b.Dispose() }
     [IO.File]::WriteAllText((Join-Path $JobDir 'result.json'),'{"imageFile":"wallpaper.png","concept":"Offline integration concept"}')
+    $threadId
 }
 '@ | Add-Content -LiteralPath (Join-Path $fixture 'Codex.ps1') -Encoding UTF8
     $id = [guid]::NewGuid().ToString()
