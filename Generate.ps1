@@ -195,6 +195,17 @@ function Save-Cropped([string]$Source, [string]$Target, [int]$Width, [int]$Heigh
         [pscustomobject]@{Width=$outWidth; Height=$outHeight}
     } finally { $img.Dispose() }
 }
+function Save-ParallelJpeg {
+    param([string]$Source,[string]$Target,[int]$Quality=90)
+    $image = [Drawing.Image]::FromFile($Source)
+    try {
+        $codec = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
+        $parameters = [Drawing.Imaging.EncoderParameters]::new(1)
+        $parameters.Param[0] = [Drawing.Imaging.EncoderParameter]::new([Drawing.Imaging.Encoder]::Quality,[long]$Quality)
+        $image.Save($Target,$codec,$parameters)
+        $parameters.Dispose()
+    } finally { $image.Dispose() }
+}
 function Get-Retention($Records, [int]$Limit, [string]$CurrentId) {
     $ordered = @(Sort-History $Records)
     for ($i=0; $i -lt $ordered.Count; $i++) {
@@ -271,7 +282,7 @@ function Invoke-Worker {
         $jobs = Join-Path $DataRoot 'jobs'; $archive = Join-Path $DataRoot 'wallpapers'
         Ensure-Directory $jobs; Ensure-Directory $archive
         $jobDir = Join-Path $jobs $JobId
-        $archiveImage = Join-Path $archive ($JobId + '.png')
+        $archiveImage = Join-Path $archive ($JobId + '.jpg')
         if ((Test-Path -LiteralPath $archiveImage) -or @($history | Where-Object { $_.id -eq $JobId }).Count -gt 0) { throw 'Job ID already used.' }
         Ensure-Directory $jobDir
         if (@(Get-ChildItem -LiteralPath $jobDir -Force | Where-Object { $_.Name -ne 'cancel.request' }).Count -gt 0) { throw 'Stale job directory.' }
@@ -299,13 +310,14 @@ function Invoke-Worker {
         if (Test-Cancel $jobDir) { throw [OperationCanceledException]::new() }
         $stage = 'wallpaper application'
         [void](Assert-PlainPath $archive)
-        [IO.File]::Move($tempImage, $archiveImage)
+        Save-ParallelJpeg -Source $tempImage -Target $archiveImage -Quality 90
+        [IO.File]::Delete($tempImage)
         $archiveOwned = $true
         if (Test-Cancel $jobDir) { throw [OperationCanceledException]::new() }
         Set-ParallelWallpaper -Path $archiveImage
         $applied = $true
         $stage = 'history persistence'
-        $record = [pscustomobject]@{id=$JobId;createdUtc=[DateTime]::UtcNow.ToString('o');concept=$result.Concept;imageFile=($JobId+'.png');favorite=$false;rating=$null;width=$size.Width;height=$size.Height}
+        $record = [pscustomobject]@{id=$JobId;createdUtc=[DateTime]::UtcNow.ToString('o');concept=$result.Concept;imageFile=($JobId+'.jpg');favorite=$false;rating=$null;width=$size.Width;height=$size.Height}
         $all = @($record) + $history
         $kept = @(Get-Retention $all $settings.maxHistory $JobId)
         Write-JsonAtomic (Join-Path $DataRoot 'history.json') $kept

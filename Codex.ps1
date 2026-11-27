@@ -221,7 +221,8 @@ function Invoke-ParallelCodexProcess {
         $firstLine = $null; $stdout = $null
         if ($CaptureThread) { $firstLine = $process.StandardOutput.ReadLineAsync() }
         else { $stdout = $process.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null) }
-        $stderr = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+        $stderrBuffer = New-Object IO.MemoryStream
+        $stderr = $process.StandardError.BaseStream.CopyToAsync($stderrBuffer)
         $bytes = [Text.Encoding]::UTF8.GetBytes($Prompt)
         $inputStream = $process.StandardInput.BaseStream
         $write = $inputStream.WriteAsync($bytes, 0, $bytes.Length)
@@ -243,7 +244,12 @@ function Invoke-ParallelCodexProcess {
             }
             if ($process.WaitForExit(100)) { break }
         }
-        if ($process.ExitCode -ne 0) { throw (New-ParallelCodexError 'CodexFailed' "Codex CLI failed (exit $($process.ExitCode)). Check local CLI sign-in and image availability.") }
+        if ($process.ExitCode -ne 0) {
+            $diag = [Text.Encoding]::UTF8.GetString($stderrBuffer.ToArray())
+            if ($diag.Length -gt 4000) { $diag = $diag.Substring(0,4000) }
+            [IO.File]::WriteAllText((Join-Path $JobDir 'codex-stderr.txt'), $diag)
+            throw (New-ParallelCodexError 'CodexFailed' "Codex CLI failed (exit $($process.ExitCode)). $diag")
+        }
         if (-not $closed) { throw 'Codex exited before accepting the generation request.' }
         if ($CaptureThread) {
             if (-not $threadId) {
@@ -274,8 +280,6 @@ function Invoke-ParallelCodexRunner {
         '-c','forced_login_method="chatgpt"','-c','model_provider="openai"',
         '-c','cli_auth_credentials_store="auto"',
         '-c','windows.sandbox="elevated"',
-        '-c','default_permissions="parallel_life"',
-        '-c',('permissions.parallel_life.filesystem={":minimal"="read",'+(ConvertTo-Json -InputObject $JobDir -Compress)+'="read"}'),
         '--disable','shell_tool','--disable','unified_exec',
         '--disable','apps','--disable','hooks','--disable','request_permissions_tool','--enable','image_generation',
         '--json','--ephemeral','--skip-git-repo-check','--cd',$JobDir,
