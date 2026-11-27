@@ -102,6 +102,9 @@ try {
     $record = [pscustomobject]@{id=$id.ToString();createdUtc='2026-01-01T00:00:00Z';concept='Synthetic';imageFile=$imageFile;favorite=$false;rating=$null}
     [IO.File]::WriteAllText($history,(ConvertTo-Json -InputObject @($record)))
     Assert-PL ((Get-PLCurrent $root).Record.id -eq $id.ToString()) 'Current successful history record'
+    $older = [pscustomobject]@{id=$other.ToString();createdUtc='2025-01-01T00:00:00Z';concept='Older';imageFile=($other.ToString()+'.png');favorite=$false;rating=$null}
+    [IO.File]::WriteAllText($history,(ConvertTo-Json -InputObject @($older,$record)))
+    Assert-PL ((Get-PLCurrent $root).Record.id -eq $id.ToString()) 'Multiple history records sorted correctly'
     $record.imageFile = '../outside.png'
     [IO.File]::WriteAllText($history,(ConvertTo-Json -InputObject @($record)))
     Assert-PLThrows { Get-PLCurrent $root } 'History traversal rejected'

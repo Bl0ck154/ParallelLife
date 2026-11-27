@@ -143,7 +143,12 @@ function Request-PLCancel([string]$Root, [guid]$JobId) {
 function Get-PLCurrent([string]$Root) {
     $path = Join-Path $Root 'history.json'
     if (-not [IO.File]::Exists($path)) { return }
-    $items = @(Read-PLJson $path)
+    # Windows PowerShell 5.1 returns a JSON array as one pipeline object.
+    # Assign it first and enumerate explicitly, as the worker does.
+    $raw = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)
+    if (-not $raw.TrimStart().StartsWith('[')) { throw 'Invalid history array.' }
+    $parsed = ConvertFrom-Json -InputObject $raw
+    $items = @($parsed | Where-Object { $null -ne $_ })
     if ($items.Count -eq 0) { return }
     $item = $items | Sort-Object createdUtc -Descending | Select-Object -First 1
     $id = [guid]::Empty
