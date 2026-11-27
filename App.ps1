@@ -189,6 +189,12 @@ function Get-PLGenerationDetails($Record) {
             $text += '', 'Creative instructions actually sent:', $g.directorPrompt
         }
     } else { $text += '', 'Prompt not recorded for this older image.' }
+    if ($Record.PSObject.Properties['creativeRotation'] -and $null -ne $Record.creativeRotation -and $Record.creativeRotation.PSObject.Properties['selected']) {
+        $selection = $Record.creativeRotation.selected
+        foreach ($group in @('season','detail')) {
+            if ($null -ne $selection -and $selection.PSObject.Properties[$group]) { $text += "${group}: $($selection.$group)" }
+        }
+    }
     $text -join [Environment]::NewLine
 }
 function Set-PLButtonStyle($Button,[switch]$Primary) {

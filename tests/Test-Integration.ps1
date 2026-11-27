@@ -85,6 +85,21 @@ function Invoke-ParallelCodexProcess {
     Assert-Integration (@(Get-Content (Join-Path $root 'applied.txt')).Count -eq 1) 'only one wallpaper application'
     & $exe -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $fixture 'App.ps1') -DataRoot $data -CheckUi
     Assert-Integration ($LASTEXITCODE -eq 0) 'gallery constructs with a real saved image'
+    $rotation = $current.Record.creativeRotation
+    Assert-Integration ($null -ne $rotation -and @($rotation.misses.PSObject.Properties).Count -eq 13) 'Rotation state saved in real worker history'
+    $before = ConvertTo-Json $rotation -Depth 6 -Compress
+    Assert-Integration ((ConvertTo-Json (Get-PLCurrent $data).Record.creativeRotation -Depth 6 -Compress) -eq $before) 'Feedback and skipped run preserve rotation'
+    $settings.maxHistory = 1
+    Save-PLSettings $data $settings
+    Assert-Integration ((Run-Integration) -eq 0) 'Second generation reloads state after process restart'
+    $next = (Get-PLCurrent $data).Record.creativeRotation
+    foreach ($prop in $next.selected.PSObject.Properties) {
+        $key = $prop.Name + '.' + $prop.Value
+        Assert-Integration ($next.misses.PSObject.Properties[$key].Value -eq 0) 'Selected reset persisted'
+    }
+    foreach ($prop in $next.misses.PSObject.Properties) {
+        if ($prop.Value -ne 0) { Assert-Integration ($prop.Value -eq $rotation.misses.PSObject.Properties[$prop.Name].Value + 1) 'Miss counter increment persisted' }
+    }
     Write-Host 'Integration PASS (offline, no real Codex or desktop changes)'
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue

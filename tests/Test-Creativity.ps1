@@ -28,21 +28,39 @@ $p = Get-CreativeDirection -BaseText $base -LocalDate $date -CreativeRoll 10 -Pr
 Assert-Creative ($p.Contains('without involving the reference person') -and $p.Contains('Choose another direction freely')) 'Sexuality is optional and need not involve the reference person'
 $p = Get-CreativeDirection -BaseText $base
 Assert-Creative ($p.StartsWith($base.TrimEnd())) 'Default randomized invocation'
-# Independent overlays must combine, never replace the original theme.
-$p = Get-CreativeDirection -BaseText $base -LocalDate ([datetime]::new(2026,12,15)) -CreativeRoll 10 -PresenceRoll 0 -SeasonRoll 44 -DetailRoll 24
-Assert-Creative ($p.Contains('Creative nudge: sexuality') -and $p.Contains('Composition nudge:') -and $p.Contains('Seasonal nudge: the Christmas and New Year') -and $p.Contains('Detail nudge:')) 'All independent overlays combine'
-foreach ($day in @([datetime]::new(2026,11,25),[datetime]::new(2026,12,31),[datetime]::new(2027,1,7))) {
-    $p = Get-CreativeDirection -BaseText $base -LocalDate $day -CreativeRoll 99 -PresenceRoll 99 -SeasonRoll 44 -DetailRoll 25
-    Assert-Creative ($p.Contains('Seasonal nudge: the Christmas and New Year') -and -not $p.Contains('Detail nudge:')) 'Festive window boundaries and detail cutoff'
-    $p = Get-CreativeDirection -BaseText $base -LocalDate $day -CreativeRoll 99 -PresenceRoll 99 -SeasonRoll 45 -DetailRoll 99
-    Assert-Creative (-not $p.Contains('Seasonal nudge:')) 'Festive probability cutoff'
+# Calendar relevance is smooth; no hard festive date gate.
+$p = Get-CreativeDirection -BaseText $base -LocalDate ([datetime]::new(2026,12,25)) -CreativeRoll 10 -PresenceRoll 0 -SeasonRoll 44 -DetailRoll 24
+Assert-Creative ($p.Contains('Creative nudge: sexuality') -and $p.Contains('Composition nudge:') -and $p.Contains('Seasonal nudge:') -and $p.Contains('Detail nudge:')) 'Independent overlays combine'
+foreach ($case in @(@(12,25,44,$true),@(12,25,45,$false),@(12,15,35,$true),@(7,1,14,$true),@(7,1,15,$false))) {
+    $p = Get-CreativeDirection -BaseText $base -LocalDate ([datetime]::new(2026,$case[0],$case[1])) -CreativeRoll 99 -PresenceRoll 99 -SeasonRoll $case[2] -DetailRoll 99
+    Assert-Creative ($p.Contains('Seasonal nudge:') -eq $case[3]) 'Calendar baseline and smooth seasonal boost'
 }
-foreach ($day in @([datetime]::new(2026,11,24),[datetime]::new(2027,1,8),[datetime]::new(2027,7,1))) {
-    $p = Get-CreativeDirection -BaseText $base -LocalDate $day -CreativeRoll 99 -PresenceRoll 99 -SeasonRoll 14 -DetailRoll 99
-    Assert-Creative ($p.Contains('Seasonal nudge: explore') -and -not $p.Contains('Seasonal nudge: the Christmas and New Year')) 'General seasonal context outside festive period'
-    $p = Get-CreativeDirection -BaseText $base -LocalDate $day -CreativeRoll 99 -PresenceRoll 99 -SeasonRoll 15 -DetailRoll 0
-    Assert-Creative (-not $p.Contains('Seasonal nudge:') -and $p.Contains('Detail nudge:')) 'Detail independent of season'
+$r = Get-CreativeDirection -BaseText $base -LocalDate $date -CreativeRoll 10 -PresenceRoll 0 -SeasonRoll 0 -DetailRoll 0 -AsRecord
+Assert-Creative ($r.CreativeMode -eq 'sexuality' -and $r.PresenceMode -eq 'discoverable' -and $r.Rotation.selected.season -eq 'seasonal' -and $r.Rotation.selected.detail -eq 'rich') 'Recorded choices match prompts'
+Assert-Creative ($r.Rotation.misses.'creative.sexuality' -eq 0 -and $r.Rotation.misses.'creative.unhinged' -eq 1) 'Selected reset; missed increment'
+# Initial 8% branch ends at roll 18. Repeated misses widen it.
+$state = [pscustomobject]@{misses=[pscustomobject]@{'creative.sexuality'=5}}
+$r = Get-CreativeDirection -BaseText $base -LocalDate $date -CreativeRoll 20 -PresenceRoll 99 -SeasonRoll 99 -DetailRoll 99 -PriorState $state -AsRecord
+Assert-Creative ($r.CreativeMode -eq 'sexuality') 'Missed rare mode gets additional lottery tickets'
+# Deliberately hostile RNG: all choices, including free, must eventually appear.
+foreach ($roll in @(0,99)) {
+    $state = $null
+    $seen = @{}
+    for ($i=0; $i -lt 200; $i++) {
+        $r = Get-CreativeDirection -BaseText $base -LocalDate $date -CreativeRoll $roll -PresenceRoll $roll -SeasonRoll $roll -DetailRoll $roll -PriorState $state -AsRecord
+        foreach ($property in $r.Rotation.selected.PSObject.Properties) {
+            $key = $property.Name + '.' + $property.Value
+            $seen[$key] = $true
+            Assert-Creative ($r.Rotation.misses.PSObject.Properties[$key].Value -eq 0) 'Chosen mode resets'
+        }
+        foreach ($property in $r.Rotation.misses.PSObject.Properties) {
+            Assert-Creative ($property.Value -lt 40) 'Bounded drought even with hostile RNG'
+        }
+        # Round-trip just the newest record, simulating restart and retention=1.
+        $state = ConvertFrom-Json (ConvertTo-Json $r.Rotation -Depth 6)
+    }
+    Assert-Creative ($seen.Count -eq 13) 'Every choice in all four groups occurs'
 }
-$r = Get-CreativeDirection -BaseText $base -LocalDate $date -CreativeRoll 10 -PresenceRoll 0 -SeasonRoll 99 -DetailRoll 99 -AsRecord
-Assert-Creative ($r.CreativeMode -eq 'sexuality' -and $r.PresenceMode -eq 'discoverable' -and $r.Text.Contains('Creative nudge:')) 'recorded modes match selected instructions'
+$r = Get-CreativeDirection -BaseText $base -LocalDate $date -CreativeRoll 10 -PresenceRoll 99 -SeasonRoll 99 -DetailRoll 99 -PriorState ([pscustomobject]@{misses=[pscustomobject]@{'creative.sexuality'='bad'}}) -AsRecord
+Assert-Creative ($r.CreativeMode -eq 'sexuality') 'Invalid optional counter safely defaults to zero'
 Write-Output 'Creative direction tests PASS (offline)'

@@ -8,6 +8,7 @@ on:
       - lead/local-simplify
       - lead/creative-variety-20261127
       - lead/gallery-history
+      - lead/adaptive-creative-20261127
 jobs:
   offline:
     runs-on: windows-2022
