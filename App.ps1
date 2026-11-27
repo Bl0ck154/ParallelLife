@@ -191,17 +191,58 @@ function Get-PLGenerationDetails($Record) {
     } else { $text += '', 'Prompt not recorded for this older image.' }
     $text -join [Environment]::NewLine
 }
+function Set-PLButtonStyle($Button,[switch]$Primary) {
+    $Button.FlatStyle = 'Flat'
+    $Button.FlatAppearance.BorderSize = 1
+    $Button.FlatAppearance.BorderColor = [Drawing.SystemColors]::ControlDark
+    $Button.BackColor = [Drawing.SystemColors]::Window
+    $Button.ForeColor = [Drawing.SystemColors]::WindowText
+    if ($Primary) {
+        $Button.BackColor = [Drawing.SystemColors]::Highlight
+        $Button.ForeColor = [Drawing.SystemColors]::HighlightText
+        $Button.FlatAppearance.BorderColor = [Drawing.SystemColors]::Highlight
+    }
+    $Button.Cursor = [Windows.Forms.Cursors]::Hand
+}
+function Show-PLImagePreview($Image,$Owner,[switch]$CheckOnly) {
+    if ($null -eq $Image) { return }
+    $viewer = New-Object Windows.Forms.Form
+    $viewer.Text = 'Wallpaper preview'; $viewer.StartPosition = 'CenterParent'
+    $viewer.WindowState = 'Maximized'; $viewer.KeyPreview = $true
+    $viewer.BackColor = [Drawing.Color]::FromArgb(24,24,24)
+    $picture = New-Object Windows.Forms.PictureBox
+    $picture.Dock = 'Fill'; $picture.SizeMode = 'Zoom'
+    $picture.Image = New-Object Drawing.Bitmap($Image)
+    $picture.AccessibleName = 'Wallpaper preview'
+    $close = New-Object Windows.Forms.Button
+    $close.Text = 'Close'; $close.Dock = 'Bottom'; $close.Height = 36
+    Set-PLButtonStyle $close
+    $viewer.Controls.Add($picture); $viewer.Controls.Add($close)
+    $close.Add_Click({ $viewer.Close() })
+    $viewer.CancelButton = $close
+    $picture.Add_DoubleClick({ $viewer.Close() })
+    try {
+        if ($CheckOnly) {
+            $viewer.CreateControl(); $viewer.PerformLayout()
+            if (-not $picture.Image -or $viewer.CancelButton -ne $close) { throw 'Preview construction failed.' }
+        } else { [void]$viewer.ShowDialog($Owner) }
+    } finally { $picture.Image.Dispose(); $viewer.Dispose() }
+}
 function Show-PLGallery([string]$Root,$Owner,[switch]$CheckOnly) {
     $records = @(Get-PLHistory $Root)
     $dialog = New-Object Windows.Forms.Form
     $dialog.Text = 'ParallelLife Gallery'; $dialog.StartPosition = 'CenterParent'
-    $dialog.ClientSize = New-Object Drawing.Size(900,650)
-    $dialog.MinimumSize = New-Object Drawing.Size(680,480)
+    $dialog.ClientSize = New-Object Drawing.Size(940,650)
+    $dialog.MinimumSize = New-Object Drawing.Size(800,500)
+    $dialog.AutoScaleMode = 'Dpi'
+    $dialog.BackColor = [Drawing.SystemColors]::Control
+    $dialog.Font = $Owner.Font
+    $dialog.Padding = New-Object Windows.Forms.Padding(12)
     $split = New-Object Windows.Forms.SplitContainer
-    $split.Dock = 'Fill'; $split.Size = $dialog.ClientSize; $split.SplitterDistance = 245
+    $split.Dock = 'Fill'; $split.Size = $dialog.ClientSize; $split.SplitterDistance = 220; $split.Panel1MinSize = 160; $split.Panel2MinSize = 510
     $dialog.Controls.Add($split)
     $list = New-Object Windows.Forms.ListBox
-    $list.Dock = 'Fill'; $list.HorizontalScrollbar = $true
+    $list.Dock = 'Fill'; $list.HorizontalScrollbar = $true; $list.BorderStyle = 'FixedSingle'
     $list.AccessibleName = 'Saved generations'
     $split.Panel1.Controls.Add($list)
     $right = New-Object Windows.Forms.TableLayoutPanel
@@ -211,19 +252,39 @@ function Show-PLGallery([string]$Root,$Owner,[switch]$CheckOnly) {
     [void]$right.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',42)))
     $split.Panel2.Controls.Add($right)
     $image = New-Object Windows.Forms.PictureBox
-    $image.Dock = 'Fill'; $image.SizeMode = 'Zoom'
+    $image.Dock = 'Fill'; $image.SizeMode = 'Zoom'; $image.BackColor = [Drawing.Color]::FromArgb(24,24,24)
+    $image.Cursor = [Windows.Forms.Cursors]::Hand
     $right.Controls.Add($image,0,0)
     $details = New-Object Windows.Forms.TextBox
     $details.Multiline = $true; $details.ReadOnly = $true; $details.ScrollBars = 'Vertical'; $details.Dock = 'Fill'
     $details.AccessibleName = 'Generation details and prompts'
     $right.Controls.Add($details,0,1)
     $buttons = New-Object Windows.Forms.FlowLayoutPanel
-    $buttons.Dock = 'Fill'
+    $buttons.Dock = 'Fill'; $buttons.WrapContents = $false; $buttons.AutoScroll = $true
     $right.Controls.Add($buttons,0,2)
     $copy = New-Object Windows.Forms.Button; $copy.Text = 'Copy details'; $copy.AutoSize = $true
     $save = New-Object Windows.Forms.Button; $save.Text = 'Save copy'; $save.AutoSize = $true
     $folder = New-Object Windows.Forms.Button; $folder.Text = 'Open folder'; $folder.AutoSize = $true
-    $buttons.Controls.AddRange(@($copy,$save,$folder))
+    $toggleDetails = New-Object Windows.Forms.Button; $toggleDetails.Text = 'Hide details'; $toggleDetails.AutoSize = $true
+    $zoom = New-Object Windows.Forms.Button; $zoom.Text = 'Preview'; $zoom.AutoSize = $true
+    $buttons.Controls.AddRange(@($zoom,$toggleDetails,$copy,$save,$folder))
+    foreach ($b in @($zoom,$toggleDetails,$copy,$save,$folder)) { Set-PLButtonStyle $b; $b.Height = 30 }
+    $zoom.Enabled = $false
+    $zoom.Add_Click({ Show-PLImagePreview $image.Image $dialog })
+    $image.Add_Click({ Show-PLImagePreview $image.Image $dialog })
+    $toggleDetails.Add_Click({
+        $expanded = $right.RowStyles[1].SizeType -eq 'Percent'
+        if ($expanded) {
+            $right.RowStyles[0].Height = 100
+            $right.RowStyles[1].SizeType = 'Absolute'; $right.RowStyles[1].Height = 0
+            $details.Visible = $false; $toggleDetails.Text = 'Show details'
+        } else {
+            $right.RowStyles[0].Height = 55
+            $right.RowStyles[1].SizeType = 'Percent'; $right.RowStyles[1].Height = 45
+            $details.Visible = $true; $toggleDetails.Text = 'Hide details'
+        }
+        $right.PerformLayout()
+    })
     foreach ($r in $records) {
         $label = [string]$r.createdUtc
         if ($label.Length -gt 16) { $label = $label.Substring(0,16).Replace('T',' ') }
@@ -233,7 +294,7 @@ function Show-PLGallery([string]$Root,$Owner,[switch]$CheckOnly) {
     $save.Enabled = $false; $copy.Enabled = $false
     $list.Add_SelectedIndexChanged({
         if ($image.Image) { $image.Image.Dispose(); $image.Image = $null }
-        $save.Enabled = $false
+        $save.Enabled = $false; $zoom.Enabled = $false
         if ($list.SelectedIndex -lt 0) { $details.Text = 'No selection.'; $copy.Enabled = $false; return }
         $r = $records[$list.SelectedIndex]
         $details.Text = Get-PLGenerationDetails $r
@@ -245,7 +306,7 @@ function Show-PLGallery([string]$Root,$Owner,[switch]$CheckOnly) {
                 $source = [Drawing.Image]::FromStream($stream)
                 try { $image.Image = New-Object Drawing.Bitmap($source) } finally { $source.Dispose() }
             } finally { $stream.Dispose() }
-            $save.Enabled = $true
+            $save.Enabled = $true; $zoom.Enabled = $true
         } catch { $details.Text += [Environment]::NewLine + 'Image unavailable.' }
     })
     $copy.Add_Click({ try { if ($details.Text) { [Windows.Forms.Clipboard]::SetText($details.Text) } } catch { [void][Windows.Forms.MessageBox]::Show($dialog,'Could not copy details.') } })
@@ -273,9 +334,15 @@ function Show-PLGallery([string]$Root,$Owner,[switch]$CheckOnly) {
         if ($list.Items.Count -gt 0) { $list.SelectedIndex = 0 }
         if ($CheckOnly) {
             $dialog.CreateControl(); $dialog.PerformLayout()
-            if ($records.Count -gt 0 -and (-not $image.Image -or -not $copy.Enabled -or -not $save.Enabled)) {
+            if ($records.Count -gt 0 -and (-not $image.Image -or -not $copy.Enabled -or -not $save.Enabled -or -not $zoom.Enabled)) {
                 throw 'Gallery could not display the saved generation.'
             }
+            $dialog.Show(); [Windows.Forms.Application]::DoEvents()
+            $toggleDetails.PerformClick()
+            if ($right.RowStyles[1].Height -ne 0) { throw 'Gallery details did not collapse.' }
+            $toggleDetails.PerformClick()
+            if ($right.RowStyles[1].SizeType -ne 'Percent') { throw 'Gallery details did not expand.' }
+            if ($image.Image) { Show-PLImagePreview $image.Image $dialog -CheckOnly }
             return
         }
         [void]$dialog.ShowDialog($Owner)
@@ -373,18 +440,20 @@ try {
 
     $form = New-Object Windows.Forms.Form
     $form.Text = 'ParallelLife'
-    $form.ClientSize = New-Object Drawing.Size(690, 645)
-    $form.MinimumSize = New-Object Drawing.Size(580, 600)
+    $form.ClientSize = New-Object Drawing.Size(780, 610)
+    $form.MinimumSize = New-Object Drawing.Size(680, 520)
+    $form.BackColor = [Drawing.SystemColors]::Control
+    $form.Font = New-Object Drawing.Font('Segoe UI',10)
     $form.StartPosition = 'CenterScreen'
     $form.AutoScaleMode = 'Dpi'
     $layout = New-Object Windows.Forms.TableLayoutPanel
     $layout.Dock = 'Fill'
-    $layout.Padding = New-Object Windows.Forms.Padding(12)
+    $layout.Padding = New-Object Windows.Forms.Padding(16)
     $layout.ColumnCount = 1
     $layout.RowCount = 8
     [void]$layout.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent',100)))
     [void]$layout.RowStyles.Add((New-Object Windows.Forms.RowStyle('Percent',100)))
-    foreach ($height in @(44,38,38,38,38,38,62)) {
+    foreach ($height in @(48,46,42,0,0,0,54)) {
         [void]$layout.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',$height)))
     }
     $form.Controls.Add($layout)
@@ -392,11 +461,13 @@ try {
     $preview.Dock = 'Fill'
     $preview.SizeMode = 'Zoom'
     $preview.BackColor = [Drawing.Color]::FromArgb(30,30,30)
-    $preview.AccessibleName = 'Last successfully applied wallpaper'
+    $preview.AccessibleName = 'Last successfully applied wallpaper; click to enlarge'
+    $preview.Cursor = [Windows.Forms.Cursors]::Hand
     $layout.Controls.Add($preview,0,0)
     $concept = New-Object Windows.Forms.Label
     $concept.Dock = 'Fill'
     $concept.AutoEllipsis = $true
+    $concept.Padding = New-Object Windows.Forms.Padding(3,5,3,0)
     $concept.Text = 'No wallpaper generated yet.'
     $layout.Controls.Add($concept,0,1)
 
@@ -410,7 +481,8 @@ try {
     }
     function Add-PLButton($Row,[string]$Text,[int]$Width) {
         $button = New-Object Windows.Forms.Button
-        $button.Text = $Text; $button.Width = $Width; $button.Height = 30
+        $button.Text = $Text; $button.Width = $Width; $button.Height = 34
+        Set-PLButtonStyle $button
         $Row.Controls.Add($button)
         return $button
     }
@@ -422,10 +494,16 @@ try {
         return $label
     }
     $actions = New-PLRow 2
-    $generate = Add-PLButton $actions 'Generate' 100
-    $cancel = Add-PLButton $actions 'Cancel' 80
-    $openRefs = Add-PLButton $actions 'References' 105
-    $openGallery = Add-PLButton $actions 'Gallery' 85
+    $generate = Add-PLButton $actions 'Generate' 132
+    Set-PLButtonStyle $generate -Primary
+    $openGallery = Add-PLButton $actions 'Gallery' 95
+    $zoomCurrent = Add-PLButton $actions 'Preview' 95
+    $toggleSettings = Add-PLButton $actions 'Settings +' 110
+    $cancel = Add-PLButton $actions 'Cancel' 82
+    $cancel.Visible = $false
+    $zoomCurrent.Enabled = $false
+    $zoomCurrent.Add_Click({ Show-PLImagePreview $preview.Image $form })
+    $preview.Add_Click({ Show-PLImagePreview $preview.Image $form })
     $feedbackRow = New-PLRow 3
     $like = Add-PLButton $feedbackRow 'Like' 75
     $dislike = Add-PLButton $feedbackRow 'Dislike' 75
@@ -433,7 +511,8 @@ try {
     $favorite = Add-PLButton $feedbackRow 'Favorite' 100
     $ratingLabel = Add-PLLabel $feedbackRow ''
     $consentRow = New-PLRow 4
-    $consent = Add-PLButton $consentRow 'Allow references' 145
+    $openRefs = Add-PLButton $consentRow 'References' 105
+    $consent = Add-PLButton $consentRow 'Allow references' 150
     $consentLabel = Add-PLLabel $consentRow 'Consent required.'
     $scheduleRow = New-PLRow 5
     $auto = New-Object Windows.Forms.CheckBox
@@ -460,7 +539,21 @@ try {
     $status = New-Object Windows.Forms.Label
     $status.Dock = 'Fill'
     $status.Text = 'Ready.'
+    $status.Padding = New-Object Windows.Forms.Padding(3,3,3,0)
     $layout.Controls.Add($status,0,7)
+    function Set-PLSettingsExpanded([bool]$Expanded) {
+        $layout.SuspendLayout()
+        try {
+            # Keep the three existing settings rows and their handlers alive.
+            # Only layout height and visibility change.
+            $height = if ($Expanded) { [math]::Max(44,$generate.Height + 10) } else { 0 }
+            for ($i=4; $i -le 6; $i++) { $layout.RowStyles[$i].Height = $height }
+            foreach ($row in @($consentRow,$scheduleRow,$codexRow)) { $row.Visible = $Expanded }
+            $toggleSettings.Text = if ($Expanded) { 'Settings -' } else { 'Settings +' }
+        } finally { $layout.ResumeLayout($true) }
+    }
+    Set-PLSettingsExpanded $false
+    $toggleSettings.Add_Click({ Set-PLSettingsExpanded ($layout.RowStyles[4].Height -eq 0) })
 
     function Show-PLError([string]$Message) {
         [void][Windows.Forms.MessageBox]::Show($form,$Message,'ParallelLife','OK','Warning')
@@ -505,7 +598,7 @@ try {
         $script:plCurrent = $current.Record
         $concept.Text = [string]$current.Record.concept
         $favorite.Text = if ($current.Record.favorite) { 'Unfavorite' } else { 'Favorite' }
-        $ratingLabel.Text = if ($current.Record.rating) { 'Rated: ' + $current.Record.rating } else { 'Not rated' }
+        $ratingLabel.Text = if ($current.Record.rating) { 'Rated: ' + $current.Record.rating } else { '' }
     }
     function Refresh-PLUI {
         $script:plStatus = $null
@@ -541,7 +634,7 @@ try {
                 $script:plPreviewPath = ''
             }
             $workerText = if ($script:plStatus) {
-                [string]$script:plStatus.state + ': ' + [string]$script:plStatus.message
+                [string]$script:plStatus.message
             } elseif ($stateWarning) { $stateWarning } else { 'Ready.' }
             if ($script:plManual -and (-not $script:plStatus -or $script:plStatus.jobId -ne $script:plJobId.ToString())) {
                 $workerText = 'Starting manual generation...'
@@ -550,7 +643,9 @@ try {
         } catch { $status.Text = 'Could not refresh state: ' + $_.Exception.Message }
         $busy = $null -ne $script:plManual -or $null -ne $script:plFeedback
         $generate.Enabled = -not $busy
+        $cancel.Visible = $null -ne $script:plManual
         $cancel.Enabled = $null -ne $script:plManual -and -not $script:plCancelRequested
+        $zoomCurrent.Enabled = $null -ne $preview.Image
         foreach ($button in @($like,$dislike,$clear,$favorite)) {
             $button.Enabled = -not $busy -and $null -ne $script:plCurrent
         }
@@ -598,7 +693,7 @@ try {
     $generate.Add_Click({
         try {
             Update-PLConsent
-            if (-not (Test-PLConsent $settings $script:plFingerprint)) { throw 'Add reference photos and explicitly allow their use before generating.' }
+            if (-not (Test-PLConsent $settings $script:plFingerprint)) { Set-PLSettingsExpanded $true; throw 'Add reference photos and explicitly allow their use before generating.' }
             $script:plJobId = [guid]::NewGuid()
             $script:plManual = Start-PLWorker $DataRoot 'Manual' $script:plJobId ''
             $script:plCancelPending = $false
@@ -704,6 +799,7 @@ try {
         $timer.Stop()
     })
     Update-PLConsent
+    if (-not (Test-PLConsent $settings $script:plFingerprint) -or $codexLabel.Text -like 'Codex not found*') { Set-PLSettingsExpanded $true }
     Refresh-PLUI
     $timer.Start()
     try {
@@ -711,8 +807,20 @@ try {
             $form.CreateControl()
             $form.PerformLayout()
             if ($generate.Text -ne 'Generate' -or $layout.Controls.Count -ne 8) { throw 'Unexpected form structure.' }
+            $timer.Stop()
+            $form.Show(); [Windows.Forms.Application]::DoEvents()
+            Set-PLSettingsExpanded $false
+            if ($layout.RowStyles[4].Height -ne 0) { throw 'Settings did not collapse.' }
+            $toggleSettings.PerformClick()
+            if ($layout.RowStyles[4].Height -le 0 -or -not $consentRow.Visible) { throw 'Settings did not expand.' }
+            $toggleSettings.PerformClick()
+            if ($layout.RowStyles[4].Height -ne 0 -or $consentRow.Visible) { throw 'Settings did not collapse via click.' }
+            if ($preview.Image) {
+                if (-not $zoomCurrent.Enabled) { throw 'Preview button not enabled.' }
+                Show-PLImagePreview $preview.Image $form -CheckOnly
+            }
             Show-PLGallery $DataRoot $form -CheckOnly
-            Write-Output 'WinForms construction and layout PASS (including gallery)'
+            Write-Output 'WinForms construction, settings toggles, preview and gallery PASS'
         } else { [void]$form.ShowDialog() }
     } finally {
         $timer.Dispose()
