@@ -22,7 +22,7 @@ function Save-Json($Path,$Value) {
     [IO.File]::WriteAllText($Path, (ConvertTo-Json -InputObject $Value -Depth 10), (New-Object Text.UTF8Encoding($false)))
 }
 function Read-Status { Get-Content -LiteralPath (Join-Path $data 'status.json') -Raw | ConvertFrom-Json }
-function History {
+function Read-TestHistory {
     $path = Join-Path $data 'history.json'
     if (Test-Path -LiteralPath $path) {
         $items = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
@@ -104,7 +104,7 @@ function Set-ParallelWallpaper {
     $id = [guid]::NewGuid().ToString('D')
     Set-Behavior 'success'
     Assert ((Run-Worker @('-JobId',$id)) -eq 0) 'generation succeeds with matching consent'
-    $h = @(History)
+    $h = @(Read-TestHistory)
     Assert ($h.Count -eq 1 -and $h[0].id -eq $id) 'success creates exactly one history record'
     Assert ($h[0].width -eq 80 -and $h[0].height -eq 45) 'crop preserves aspect ratio without upscaling'
     $archive = Join-Path $data 'wallpapers'
@@ -119,7 +119,7 @@ function Set-ParallelWallpaper {
     foreach ($behavior in @('corrupt','traversal','failure','apply-fail','reference')) {
         Set-Behavior $behavior
         Assert ((Run-Worker) -eq 1) "$behavior fails safely"
-        Assert ((@(History)).Count -eq 1 -and (Get-ApplyCount) -eq 1) "$behavior leaves history and desktop untouched"
+        Assert ((@(Read-TestHistory)).Count -eq 1 -and (Get-ApplyCount) -eq 1) "$behavior leaves history and desktop untouched"
         Assert ((Read-Status).wallpaperFile -eq ($id + '.png')) "$behavior preserves previous wallpaper reference"
     }
     Assert (@(Get-ChildItem -LiteralPath $archive -File).Count -eq 1) 'no orphan archive on application failure'
@@ -160,7 +160,7 @@ function Set-ParallelWallpaper {
     } finally { $mutex.Dispose() }
     Assert ((Run-Worker @('-Mode','Feedback','-FeedbackId',$id,'-Rating','favorite')) -eq 0) 'favorite feedback works'
     Assert ((Run-Worker @('-Mode','Feedback','-FeedbackId',$id,'-Rating','like')) -eq 0) 'like feedback works'
-    $h = @(History)
+    $h = @(Read-TestHistory)
     Assert ($h[0].favorite -and $h[0].rating -eq 'like') 'feedback stored without generation'
     Assert ([IO.File]::ReadAllText((Join-Path $data 'status.json')) -eq $statusBefore) 'feedback leaves status untouched'
     $settings.autoEnabled = $true
@@ -175,18 +175,18 @@ function Set-ParallelWallpaper {
     Assert ((Get-ApplyCount) -eq 2) 'missed schedule generates once'
     Assert ((Run-Worker) -eq 0) 'manual generation after catch-up'
     Assert ((Run-Worker) -eq 0) 'manual generation for retention'
-    $h = @(History)
+    $h = @(Read-TestHistory)
     Assert ($h.Count -eq 3) 'retention keeps latest two plus old favorite'
     Assert ([IO.File]::Exists($file)) 'retention preserves favorite file'
     Assert (@(Get-ChildItem -LiteralPath $archive -File).Count -eq 3) 'retention removes old archive files'
     Assert ((Run-Worker @('-Mode','Feedback','-FeedbackId',$id,'-Rating','unfavorite')) -eq 0) 'unfavorite works'
-    Assert ((@(History)).Count -eq 2 -and -not [IO.File]::Exists($file)) 'unfavorite prunes old non-current image'
+    Assert ((@(Read-TestHistory)).Count -eq 2 -and -not [IO.File]::Exists($file)) 'unfavorite prunes old non-current image'
     $settings.referenceConsent = 'true'
     Save-Settings
     Assert ((Run-Worker) -eq 1) 'string consent rejected'
     [IO.File]::WriteAllText((Join-Path $data 'settings.json'),'{bad')
     Assert ((Run-Worker) -eq 1) 'malformed settings rejected'
-    Assert ((@(History)).Count -eq 2) 'settings errors never add history'
+    Assert ((@(Read-TestHistory)).Count -eq 2) 'settings errors never add history'
     Assert ((Get-ApplyCount) -eq 4) 'only successful runs apply wallpaper'
     Write-Host "All $checks checks passed."
 } finally {
