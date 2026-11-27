@@ -9,7 +9,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# Soft, independent creative nudges; no topic catalog, extra model calls or persistent state.
+# Four independent groups of optional nudges, with local anti-starvation memory.
 function Get-CreativeDirection {
     param(
         [Parameter(Mandatory)][string]$BaseText,
@@ -17,42 +17,103 @@ function Get-CreativeDirection {
         [ValidateRange(0,99)][int]$CreativeRoll = (Get-Random -Minimum 0 -Maximum 100),
         [ValidateRange(0,99)][int]$PresenceRoll = (Get-Random -Minimum 0 -Maximum 100),
         [ValidateRange(0,99)][int]$SeasonRoll = (Get-Random -Minimum 0 -Maximum 100),
-        [ValidateRange(0,99)][int]$DetailRoll = (Get-Random -Minimum 0 -Maximum 100)
+        [ValidateRange(0,99)][int]$DetailRoll = (Get-Random -Minimum 0 -Maximum 100),
+        $PriorState = $null,
+        [switch]$AsRecord
     )
+    $priorMisses = $null
+    if ($null -ne $PriorState -and $PriorState.PSObject.Properties['misses']) { $priorMisses = $PriorState.misses }
+    $nextMisses = [ordered]@{}
+    function Get-Misses([string]$Key) {
+        $value = $null
+        if ($priorMisses -is [Collections.IDictionary]) {
+            if ($priorMisses.Contains($Key)) { $value = $priorMisses[$Key] }
+        } elseif ($null -ne $priorMisses -and $priorMisses.PSObject.Properties[$Key]) {
+            $value = $priorMisses.PSObject.Properties[$Key].Value
+        }
+        if (($value -is [int] -or $value -is [long]) -and $value -ge 0 -and $value -le 1000) { return [int]$value }
+        return 0
+    }
+    function Select-Nudge([string]$Group,[Collections.IDictionary]$Weights,[int]$Roll) {
+        $tickets = [ordered]@{}
+        $ages = @{}
+        $total = 0
+        $due = $null; $dueAge = -1
+        foreach ($name in $Weights.Keys) {
+            $key = "$Group.$name"
+            $age = Get-Misses $key
+            $ages[$name] = $age
+            $weight = [int]$Weights[$name]
+            $tickets[$name] = $weight + 2 * $age
+            $total += $tickets[$name]
+            # After roughly twice its nominal waiting interval, a choice is due.
+            # Oldest overdue choice wins conflicts; the winner resets its age.
+            if ($age -ge [math]::Ceiling(200.0 / $weight) -and $age -gt $dueAge) {
+                $due = $name; $dueAge = $age
+            }
+        }
+        $choice = $due
+        if ($null -eq $choice) {
+            $target = $Roll * $total / 100.0
+            $cumulative = 0
+            foreach ($name in $Weights.Keys) {
+                $cumulative += $tickets[$name]
+                if ($target -lt $cumulative) { $choice = $name; break }
+            }
+        }
+        foreach ($name in $Weights.Keys) {
+            $nextMisses["$Group.$name"] = if ($name -eq $choice) { 0 } else { [math]::Min(1000, $ages[$name] + 1) }
+        }
+        return $choice
+    }
+    # Smooth festive relevance, not a calendar gate or a claim about local weather.
+    $distance = 366
+    foreach ($year in @(($LocalDate.Year - 1), $LocalDate.Year, ($LocalDate.Year + 1))) {
+        if ($year -lt 1 -or $year -gt 9999) { continue }
+        foreach ($holiday in @([datetime]::new($year,12,25), [datetime]::new($year,1,1))) {
+            $distance = [math]::Min($distance, [math]::Abs(($LocalDate.Date - $holiday).Days))
+        }
+    }
+    $seasonWeight = 15 + [int][math]::Round(30 * [math]::Max(0, 1 - $distance / 35.0))
+    $creativeMode = Select-Nudge 'creative' ([ordered]@{unhinged=10;sexuality=8;location=7;occasion=7;novelty=8;free=60}) $CreativeRoll
+    $presenceMode = Select-Nudge 'presence' ([ordered]@{discoverable=20;'shared-focus'=10;free=70}) $PresenceRoll
+    $seasonMode = Select-Nudge 'season' ([ordered]@{seasonal=$seasonWeight;free=(100-$seasonWeight)}) $SeasonRoll
+    $detailMode = Select-Nudge 'detail' ([ordered]@{rich=25;free=75}) $DetailRoll
     $dateText = $LocalDate.ToString('yyyy-MM-dd (dddd)', [Globalization.CultureInfo]::InvariantCulture)
     $parts = @($BaseText.TrimEnd(), "Local calendar date: $dateText. This is optional creative context, not a required theme. Do not invent a holiday.")
-    # Most runs have no specific artistic nudge. The others vary creative energy,
-    # not the allowable subject matter.
-    if ($CreativeRoll -lt 10) {
+    if ($creativeMode -eq 'unhinged') {
         $parts += 'Creative nudge: be delightfully unhinged. Push an unexpectedly playful or beautifully absurd idea without disturbing imagery.'
-    } elseif ($CreativeRoll -lt 18) {
+    } elseif ($creativeMode -eq 'sexuality') {
         $parts += 'Creative nudge: sexuality and non-explicit adult sexual themes are open creative territory if they inspire an original idea. This may concern other fictional adult characters or the atmosphere and subject of the scene, without involving the reference person. Choose another direction freely if it works better.'
-    } elseif ($CreativeRoll -lt 25) {
+    } elseif ($creativeMode -eq 'location') {
         $parts += 'Creative nudge: let a strongly imagined sense of place shape the composition, drawing on any city, country, culture or invented world. A caption is never required.'
-    } elseif ($CreativeRoll -lt 32) {
+    } elseif ($creativeMode -eq 'occasion') {
         $parts += 'Creative nudge: consider whether a genuinely known occasion around the local date offers an interesting premise. If not, invent freely.'
-    } elseif ($CreativeRoll -lt 40) {
+    } elseif ($creativeMode -eq 'novelty') {
         $parts += 'Creative nudge: depart sharply from the recent visual language and storytelling approach. Invent a new aesthetic rather than choosing from a list.'
     }
-    if ($PresenceRoll -lt 20) {
+    if ($presenceMode -eq 'discoverable') {
         $parts += 'Composition nudge: integrate the reference person as a subtle, discoverable part of a wider scene. Preserve their identity, but let the world share the attention.'
-    } elseif ($PresenceRoll -lt 30) {
+    } elseif ($presenceMode -eq 'shared-focus') {
         $parts += 'Composition nudge: give the scene or other characters meaningful visual weight alongside the reference person.'
     }
-    # Independent overlays: a festive or richly detailed scene can also be
-    # unhinged, location-driven, romantic, or any other creative direction.
-    # This is a broad cultural festive window, not an assertion of local weather.
-    $festiveWindow = ($LocalDate.Month -eq 11 -and $LocalDate.Day -ge 25) -or
-        $LocalDate.Month -eq 12 -or ($LocalDate.Month -eq 1 -and $LocalDate.Day -le 7)
-    if ($festiveWindow -and $SeasonRoll -lt 45) {
-        $parts += 'Seasonal nudge: the Christmas and New Year festive period can inspire the atmosphere, story or fine details. Blend it creatively with the other directions, if any; do not default to a generic holiday portrait. Other themes remain welcome.'
-    } elseif (-not $festiveWindow -and $SeasonRoll -lt 15) {
-        $parts += 'Seasonal nudge: explore a genuinely relevant seasonal or cultural atmosphere, celebration or approaching occasion suggested by the calendar date. Combine it with the other directions when useful. Choose a different premise freely if nothing fits. Do not assume actual local weather.'
+    if ($seasonMode -eq 'seasonal') {
+        $parts += 'Seasonal nudge: explore a genuinely relevant seasonal or cultural atmosphere, celebration or approaching occasion suggested by the calendar date. Combine it with other directions when useful. Choose a different premise freely if nothing fits. Do not assume actual local weather.'
     }
-    if ($DetailRoll -lt 25) {
+    if ($detailMode -eq 'rich') {
         $parts += 'Detail nudge: create an exceptionally rich, intricate image that rewards repeated viewing. Invent many meaningful small details and coherent textures, secondary stories and discoveries across the composition, including beyond the main subject. Favor visual craftsmanship over random clutter; preserve a coherent composition and readable wallpaper.'
     }
-    $parts -join ([Environment]::NewLine + [Environment]::NewLine)
+    $assembled = $parts -join ([Environment]::NewLine + [Environment]::NewLine)
+    if ($AsRecord) {
+        return [pscustomobject]@{
+            Text=$assembled; CreativeMode=$creativeMode; PresenceMode=$presenceMode
+            Rotation=[pscustomobject]@{
+                selected=[pscustomobject]@{creative=$creativeMode;presence=$presenceMode;season=$seasonMode;detail=$detailMode}
+                misses=[pscustomobject]$nextMisses
+            }
+        }
+    }
+    $assembled
 }
 
 function Assert-PlainPath([string]$Path) {
@@ -343,7 +404,10 @@ function Invoke-Worker {
         $display = Get-ParallelDisplaySize
         if ($display.Width -lt 1 -or $display.Height -lt 1) { throw 'Invalid display size.' }
         $recent = @($latest | Select-Object -First 30 | Select-Object concept,favorite,rating)
-        $director = Get-CreativeDirection -BaseText ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Director.md')))
+        $priorRotation = $null
+        if ($latest.Count -gt 0 -and $latest[0].PSObject.Properties['creativeRotation']) { $priorRotation = $latest[0].creativeRotation }
+        $direction = Get-CreativeDirection -BaseText ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Director.md'))) -PriorState $priorRotation -AsRecord
+        $director = $direction.Text
         if (Test-Cancel $jobDir) { throw [OperationCanceledException]::new() }
         $result = Invoke-ParallelCodex -JobDir $jobDir -DirectorText $director -References $refs -HistoryJson (ConvertTo-Json -InputObject $recent -Depth 4 -Compress) -Width $display.Width -Height $display.Height -CodexPath $settings.codexPath -TimeoutSeconds 600
         if (Test-Cancel $jobDir) { throw [OperationCanceledException]::new() }
@@ -364,6 +428,7 @@ function Invoke-Worker {
         $applied = $true
         $stage = 'history persistence'
         $record = [pscustomobject]@{id=$JobId;createdUtc=[DateTime]::UtcNow.ToString('o');concept=$result.Concept;imageFile=($JobId+'.jpg');favorite=$false;rating=$null;width=$size.Width;height=$size.Height}
+        $record | Add-Member -NotePropertyName creativeRotation -NotePropertyValue $direction.Rotation
         $all = @($record) + $history
         $kept = @(Get-Retention $all $settings.maxHistory $JobId)
         Write-JsonAtomic (Join-Path $DataRoot 'history.json') $kept
