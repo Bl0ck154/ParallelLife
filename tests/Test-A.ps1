@@ -74,15 +74,15 @@ try {
         param([string]$Executable, [string[]]$Arguments, [string]$JobDir, [string]$Prompt, [int]$TimeoutSeconds, [switch]$CaptureThread)
         $script:calls++
         $script:seen = @{ Args=$Arguments; Prompt=$Prompt; Timeout=$TimeoutSeconds; Executable=$Executable }
-        $json = '{"imageFile":"wallpaper.png","concept":"Fresh concept"}'
+        $json = '{"concept":"Fresh concept"}'
         switch ($script:mode) {
             'malformed' { $json = '{invalid' }
             'outside' { $json = '{"imageFile":"..\escape.png","concept":"test"}'.Replace('\','\\') }
             'absolute' { $json = '{"imageFile":"C:\\outside.png","concept":"test"}' }
-            'emptyConcept' { $json = '{"imageFile":"wallpaper.png","concept":" "}' }
-            'longConcept' { $json = '{"imageFile":"wallpaper.png","concept":"' + ('x' * 601) + '"}' }
-            'wrongType' { $json = '{"imageFile":"wallpaper.png","concept":123}' }
-            'extra' { $json = '{"imageFile":"wallpaper.png","concept":"test","extra":1}' }
+            'emptyConcept' { $json = '{"concept":" "}' }
+            'longConcept' { $json = '{"concept":"' + ('x' * 601) + '"}' }
+            'wrongType' { $json = '{"concept":123}' }
+            'extra' { $json = '{"concept":"test","extra":1}' }
             'oversize' { $json = 'x' * 16385 }
             'cancel' { [IO.File]::WriteAllText((Join-Path $JobDir 'cancel.request'),'') }
             'timeout' { throw [TimeoutException]::new('Codex generation timed out.') }
@@ -119,16 +119,22 @@ try {
     Assert-A ($script:seen.Timeout -eq 7) 'timeout passed'
     Assert-A ($script:seen.Executable -ceq $fakeExe) 'native exe path passed'
     Assert-A (@($script:seen.Args | Where-Object { $_ -eq '--image' }).Count -eq 2) 'two image flags'
-    foreach ($r in $p.References) { Assert-A ($script:seen.Args -contains $r) 'reference path preserved' }
+    foreach ($r in $p.References) {
+        Assert-A ($script:seen.Args -contains $r) 'reference attachment preserved'
+        $encoded = ConvertTo-Json -InputObject $r -Compress
+        Assert-A ($script:seen.Prompt.Contains($encoded)) 'exact staged path supplied to native image tool'
+    }
+    $schema = [IO.File]::ReadAllText((Join-Path $p.JobDir 'codex-schema.json')) | ConvertFrom-Json
+    Assert-A (@($schema.properties.PSObject.Properties).Count -eq 1 -and $schema.required[0] -eq 'concept') 'concept only; no model-supplied output path'
     Assert-A ($script:seen.Args -contains 'default_permissions="parallel_life"') 'restricted permission profile'
     Assert-A ($script:seen.Args -contains '--json') 'official thread event mode'
     Assert-A ($script:seen.Args -notcontains 'danger-full-access') 'no bypass'
     Assert-AThrows { Invoke-ParallelCodex @p } 'Stale'
 
     $cases = @{
-        malformed='malformed'; outside='invalid imageFile'; absolute='invalid imageFile';
-        emptyConcept='invalid imageFile'; longConcept='invalid imageFile'; wrongType='invalid imageFile';
-        extra='invalid imageFile'; oversize='invalid size'; noMetadata='metadata';
+        malformed='malformed'; outside='invalid concept'; absolute='invalid concept';
+        emptyConcept='invalid concept'; longConcept='invalid concept'; wrongType='invalid concept';
+        extra='invalid concept'; oversize='invalid size'; noMetadata='metadata';
         missingImage='exactly one native image'; emptyImage='Invalid or stale'; staleImage='Invalid or stale'; multipleImages='exactly one native image'; cancel='cancelled';
         timeout='timed out'; failure='CLI failed'
     }

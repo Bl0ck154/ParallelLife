@@ -1,6 +1,6 @@
 # ParallelLife
 
-A tiny personal Windows wallpaper tool. Every generation is an original scene featuring the owner, based on their reference photographs. A locally installed, signed-in Codex CLI is the only intended AI entry point.
+A tiny personal Windows wallpaper tool. Every generation is an original scene featuring the owner, based on their reference photographs. Uses your existing locally installed, signed-in Codex CLI in one hidden, noninteractive generation process. No OmniRoute, remote proxy, local HTTP service, additional login flow or API key. The app itself runs locally; inference still uses the online Codex service.
 
 **Status: integrated alpha (offline verification only).** The Windows UI, scheduler, worker and Codex bridge are implemented. The native Codex image path is implemented; live generation on the owner PC has not yet been verified. See [Codex verification](docs/codex-verification.md).
 

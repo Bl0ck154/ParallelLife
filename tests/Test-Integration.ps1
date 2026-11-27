@@ -69,7 +69,7 @@ function Invoke-ParallelCodexProcess {
     $b = [Drawing.Bitmap]::new(80,60)
     try { $b.Save((Join-Path $dir 'call_1.png'),[Drawing.Imaging.ImageFormat]::Png) }
     finally { $b.Dispose() }
-    [IO.File]::WriteAllText((Join-Path $JobDir 'result.json'),'{"imageFile":"wallpaper.png","concept":"Offline integration concept"}')
+    [IO.File]::WriteAllText((Join-Path $JobDir 'result.json'),'{"concept":"Offline integration concept"}')
     $threadId
 }
 '@ | Add-Content -LiteralPath (Join-Path $fixture 'Codex.ps1') -Encoding UTF8
