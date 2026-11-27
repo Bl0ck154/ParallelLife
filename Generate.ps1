@@ -24,9 +24,9 @@ function Get-CreativeDirection {
     if ($CreativeRoll -lt 10) {
         $parts += 'Creative nudge: be delightfully unhinged. Push an unexpectedly playful or beautifully absurd idea without disturbing imagery.'
     } elseif ($CreativeRoll -lt 18) {
-        $parts += 'Creative nudge: explore tasteful adult glamour, confidence or subtle flirtatious energy if it fits the idea; non-explicit.'
+        $parts += 'Creative nudge: sexuality and non-explicit adult sexual themes are open creative territory if they inspire an original idea. This may concern other fictional adult characters or the atmosphere and subject of the scene, without involving the reference person. Choose another direction freely if it works better.'
     } elseif ($CreativeRoll -lt 25) {
-        $parts += 'Creative nudge: let a strongly imagined sense of place shape the composition. Choose any real or fictional setting; an English caption is optional.'
+        $parts += 'Creative nudge: let a strongly imagined sense of place shape the composition, drawing on any city, country, culture or invented world. A caption is never required.'
     } elseif ($CreativeRoll -lt 32) {
         $parts += 'Creative nudge: consider whether a genuinely known occasion around the local date offers an interesting premise. If not, invent freely.'
     } elseif ($CreativeRoll -lt 40) {
