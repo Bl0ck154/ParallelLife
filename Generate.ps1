@@ -9,6 +9,37 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+# Soft, independent creative nudges; no topic catalog, extra model calls or persistent state.
+function Get-CreativeDirection {
+    param(
+        [Parameter(Mandatory)][string]$BaseText,
+        [datetime]$LocalDate = [datetime]::Now,
+        [ValidateRange(0,99)][int]$CreativeRoll = (Get-Random -Minimum 0 -Maximum 100),
+        [ValidateRange(0,99)][int]$PresenceRoll = (Get-Random -Minimum 0 -Maximum 100)
+    )
+    $dateText = $LocalDate.ToString('yyyy-MM-dd (dddd)', [Globalization.CultureInfo]::InvariantCulture)
+    $parts = @($BaseText.TrimEnd(), "Local calendar date: $dateText. This is optional creative context, not a required theme. Do not invent a holiday.")
+    # Most runs have no specific artistic nudge. The others vary creative energy,
+    # not the allowable subject matter.
+    if ($CreativeRoll -lt 15) {
+        $parts += 'Creative nudge: be delightfully unhinged. Push an unexpectedly playful or beautifully absurd idea without disturbing imagery.'
+    } elseif ($CreativeRoll -lt 25) {
+        $parts += 'Creative nudge: explore tasteful adult glamour, confidence or subtle flirtatious energy if it fits the idea; non-explicit.'
+    } elseif ($CreativeRoll -lt 35) {
+        $parts += 'Creative nudge: let a strongly imagined sense of place shape the composition. Choose any real or fictional setting; an English caption is optional.'
+    } elseif ($CreativeRoll -lt 45) {
+        $parts += 'Creative nudge: consider whether a genuinely known occasion around the local date offers an interesting premise. If not, invent freely.'
+    } elseif ($CreativeRoll -lt 55) {
+        $parts += 'Creative nudge: depart sharply from the recent visual language and storytelling approach. Invent a new aesthetic rather than choosing from a list.'
+    }
+    if ($PresenceRoll -lt 20) {
+        $parts += 'Composition nudge: integrate the reference person as a subtle, discoverable part of a wider scene. Preserve their identity, but let the world share the attention.'
+    } elseif ($PresenceRoll -lt 30) {
+        $parts += 'Composition nudge: give the scene or other characters meaningful visual weight alongside the reference person.'
+    }
+    $parts -join ([Environment]::NewLine + [Environment]::NewLine)
+}
+
 function Assert-PlainPath([string]$Path) {
     $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
@@ -297,7 +328,7 @@ function Invoke-Worker {
         $display = Get-ParallelDisplaySize
         if ($display.Width -lt 1 -or $display.Height -lt 1) { throw 'Invalid display size.' }
         $recent = @($latest | Select-Object -First 30 | Select-Object concept,favorite,rating)
-        $director = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Director.md'))
+        $director = Get-CreativeDirection -BaseText ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Director.md')))
         if (Test-Cancel $jobDir) { throw [OperationCanceledException]::new() }
         $result = Invoke-ParallelCodex -JobDir $jobDir -DirectorText $director -References $refs -HistoryJson (ConvertTo-Json -InputObject $recent -Depth 4 -Compress) -Width $display.Width -Height $display.Height -CodexPath $settings.codexPath -TimeoutSeconds 600
         if (Test-Cancel $jobDir) { throw [OperationCanceledException]::new() }
