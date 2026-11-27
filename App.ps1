@@ -271,7 +271,13 @@ function Show-PLGallery([string]$Root,$Owner,[switch]$CheckOnly) {
     })
     try {
         if ($list.Items.Count -gt 0) { $list.SelectedIndex = 0 }
-        if ($CheckOnly) { $dialog.CreateControl(); $dialog.PerformLayout(); return }
+        if ($CheckOnly) {
+            $dialog.CreateControl(); $dialog.PerformLayout()
+            if ($records.Count -gt 0 -and (-not $image.Image -or -not $copy.Enabled -or -not $save.Enabled)) {
+                throw 'Gallery could not display the saved generation.'
+            }
+            return
+        }
         [void]$dialog.ShowDialog($Owner)
     } finally {
         if ($image.Image) { $image.Image.Dispose() }
