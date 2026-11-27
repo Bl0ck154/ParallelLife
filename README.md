@@ -6,6 +6,6 @@ A tiny personal Windows wallpaper tool. Every generation is an original scene fe
 
 Start with [AGENTS.md](AGENTS.md), then [PLAN.md](PLAN.md) and [CONTRACT.md](CONTRACT.md). Parallel work packages are in [tasks/](tasks/README.md).
 
-Target: Windows 10/11, built-in Windows PowerShell 5.1 + WinForms, no compilation, no installer, no persistent service, no paid API integration. User data is outside Git. Updating should be as simple as pulling the repository and reopening the application.
+Target: Windows 10/11, a lightweight personal application. PowerShell 5.1 + WinForms is the proposed starting point, not a required stack. Agents may choose alternatives that improve simplicity and reliability. Prefer minimal install/update effort and keep user data outside Git. See AGENTS.md for decision-making guidance.
 
 The application changes desktop wallpaper, not the Windows lock screen or screen saver. Direct Codex image generation with multiple references in noninteractive mode is an explicit feasibility gate, not an established fact.

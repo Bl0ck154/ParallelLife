@@ -1,6 +1,6 @@
-# Frozen interfaces v1
+# Provisional integration interfaces v1
 
-Coordination contract. Changes require agreement before editing; all agents can implement mocks against this document. Paths use Windows PowerShell 5.1-compatible syntax. Scripts are UTF-8 with BOM if non-ASCII is present.
+This is a suggested integration baseline, not a frozen architecture. Agents can implement compatible mocks now, propose changes, or use another stack. Describe any incompatible change and migration/adapter in your PR; the lead coordinates with affected agents before integration. PowerShell syntax below describes the initial proposal, not a compulsory implementation. Defaults, filenames, data structures, limits and signatures may be revised when justified. Preserve consent, privacy, truthful verification and safe failure behavior.
 
 ## Storage
 Base = Join-Path $env:LOCALAPPDATA 'ParallelLife'. Repo contains source only.
@@ -43,4 +43,4 @@ Uses dot-sourced Codex.ps1 and Wallpaper.ps1. Handle settings/consent, reference
 Launch Windows Forms via Windows PowerShell 5.1 -STA -NoProfile; Start.cmd resolves script directory and handles execution policy without weakening machine policy. UI owns settings, consent UI and launching workers. Uses Generate.ps1 as subprocess, reads status/history, calls Schedule.ps1. No UI blocking on generation. Preview current saved wallpaper; feedback via -Mode Feedback; cancel writes marker only for its own job. No independent history writes, no second generation implementation. Open existing local folders only. Settings/consent edits cannot modify files staged in an active job; reference changes revoke consent before future runs.
 
 ## Tests
-Each package owns tests/Test-A.ps1 through Test-D.ps1; use built-in assertions or throw (no Pester dependency). Mock bridge and Windows APIs; no network, task creation or desktop modification by default. Integration owner adds tests/Test-Integration.ps1 after packages merge. Report actual executed tests and environment.
+Suggested test paths are tests/Test-A.ps1 through Test-D.ps1. Choose an appropriate lightweight testing approach for your implementation. Mock bridge and Windows APIs; no network, task creation or desktop modification by default. Integration owner adds tests/Test-Integration.ps1 after packages merge. Report actual executed tests and environment.
