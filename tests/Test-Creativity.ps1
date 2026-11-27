@@ -11,7 +11,7 @@ $base = [IO.File]::ReadAllText((Join-Path $root 'Director.md'))
 $date = [datetime]::new(2026,11,27)
 function Assert-Creative($Condition,[string]$Message) { if (-not $Condition) { throw "FAIL: $Message" } }
 $expected = @('delightfully unhinged','adult glamour','sense of place','genuinely known occasion','depart sharply')
-$rolls = @(0,15,25,35,45)
+$rolls = @(0,10,18,25,32)
 for ($i=0;$i -lt $rolls.Count;$i++) {
     $p = Get-CreativeDirection -BaseText $base -LocalDate $date -CreativeRoll $rolls[$i] -PresenceRoll 99
     Assert-Creative ($p.StartsWith($base.TrimEnd()) -and $p.Contains('2026-11-27 (Friday)') -and $p.Contains('Creative nudge:') -and $p.Contains($expected[$i])) 'Base, date and creative branch'

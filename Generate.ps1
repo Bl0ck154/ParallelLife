@@ -21,15 +21,15 @@ function Get-CreativeDirection {
     $parts = @($BaseText.TrimEnd(), "Local calendar date: $dateText. This is optional creative context, not a required theme. Do not invent a holiday.")
     # Most runs have no specific artistic nudge. The others vary creative energy,
     # not the allowable subject matter.
-    if ($CreativeRoll -lt 15) {
+    if ($CreativeRoll -lt 10) {
         $parts += 'Creative nudge: be delightfully unhinged. Push an unexpectedly playful or beautifully absurd idea without disturbing imagery.'
-    } elseif ($CreativeRoll -lt 25) {
+    } elseif ($CreativeRoll -lt 18) {
         $parts += 'Creative nudge: explore tasteful adult glamour, confidence or subtle flirtatious energy if it fits the idea; non-explicit.'
-    } elseif ($CreativeRoll -lt 35) {
+    } elseif ($CreativeRoll -lt 25) {
         $parts += 'Creative nudge: let a strongly imagined sense of place shape the composition. Choose any real or fictional setting; an English caption is optional.'
-    } elseif ($CreativeRoll -lt 45) {
+    } elseif ($CreativeRoll -lt 32) {
         $parts += 'Creative nudge: consider whether a genuinely known occasion around the local date offers an interesting premise. If not, invent freely.'
-    } elseif ($CreativeRoll -lt 55) {
+    } elseif ($CreativeRoll -lt 40) {
         $parts += 'Creative nudge: depart sharply from the recent visual language and storytelling approach. Invent a new aesthetic rather than choosing from a list.'
     }
     if ($PresenceRoll -lt 20) {
