@@ -1,21 +1,59 @@
 # ParallelLife
 
-A tiny personal Windows wallpaper tool. Every generation is an original scene featuring the owner, based on their reference photographs. Uses your existing locally installed, signed-in Codex CLI in one hidden, noninteractive generation process. No OmniRoute, remote proxy, local HTTP service, additional login flow or API key. The app itself runs locally; inference still uses the online Codex service.
+Personal AI-generated desktop wallpapers for Windows. Give ParallelLife a few reference photos of yourself and it invents a new scene, generates the image and sets it as your wallpaper.
 
-**Status: integrated alpha (offline verification only).** The Windows UI, scheduler, worker and Codex bridge are implemented. The native Codex image path is implemented; live generation on the owner PC has not yet been verified. See [Codex verification](docs/codex-verification.md).
+**Status: alpha.** Windows offline and integration tests pass. Live image generation with a signed-in Codex account on the owner's PC still needs verification ([details](docs/codex-verification.md)).
 
-Start with [AGENTS.md](AGENTS.md), then [PLAN.md](PLAN.md) and [CONTRACT.md](CONTRACT.md). Parallel work packages are in [tasks/](tasks/README.md).
+## Features
 
-Target: Windows 10/11, a lightweight personal application. PowerShell 5.1 + WinForms is the proposed starting point, not a required stack. Agents may choose alternatives that improve simplicity and reliability. Prefer minimal install/update effort and keep user data outside Git. See AGENTS.md for decision-making guidance.
+- Original scenes based on 1 to 5 reference photos, with no predefined themes.
+- Automatic wallpaper sizing for the primary display.
+- Manual generation or an optional Windows Task Scheduler schedule.
+- Gallery, favorites and feedback to guide future generations.
+- Local application and storage; image generation uses the online Codex service through the installed, signed-in CLI. No additional proxy or API key is required.
 
-The application changes desktop wallpaper, not the Windows lock screen or screen saver. Direct Codex image generation with multiple references in noninteractive mode is an explicit feasibility gate, not an established fact.
+## Getting started
 
-## Local use (alpha)
+Requirements: Windows 10 or 11, Windows PowerShell 5.1 (included in Windows), and the [official Codex CLI](https://github.com/openai/codex) version 0.163.0 or later, signed in with ChatGPT.
 
-Clone the repository on a Windows 10/11 PC and double-click `Start.cmd`. No build or separate runtime installation is needed for the interface. Use **References** to open the private local folder, then explicitly allow the selected photos. The app automatically checks standard npm and local installation directories even when Explorer has an outdated PATH. **Choose Codex** sets the installed native `codex.exe` if PATH discovery fails. All state is under `%LOCALAPPDATA%\ParallelLife`.
+1. [Download the repository ZIP](https://github.com/Bl0ck154/ParallelLife/archive/refs/heads/main.zip) (requires repository access), or clone it:
+   ```powershell
+   git clone https://github.com/Bl0ck154/ParallelLife.git
+   cd ParallelLife
+   .\Start.cmd
+   ```
+2. If using the ZIP, extract it and double-click `Start.cmd`.
+3. Check that the app reports **Codex found**. If it does not, use **Choose Codex** to select the installed native `codex.exe`.
+4. Open **References** and add 1 to 5 JPG, JPEG or PNG files. Click **Allow references** to permit sending those photos to the generation service.
+5. Click **Generate**. Test with nonpersonal images first. Enable the schedule only after a successful manual generation.
 
-Install or update the official Codex CLI (0.163.0 or later), sign in with ChatGPT using `codex login`, and try a manual generation with nonpersonal reference images first. The bridge uses a restricted permission profile and Windows elevated sandbox backend; Codex may need its own sandbox setup. Do not enable automatic generation until a manual run succeeds. Real reference photos should stay on the owner PC. Do not treat successful mocked tests as a live-generation result.
+No compilation is needed. If Codex is not signed in, run `codex login` in a terminal. Some installations may also require the official Windows sandbox setup. The status area reports common generation failures.
 
-Update with `git pull` and reopen. To remove an enabled schedule, disable it in the UI before deleting the checkout. The development server does not run this application.
+## Automatic generation
 
-For the first generation, place 1–5 JPG/PNG files in References, click Allow references, and click Generate. The status line reports login/version/timeout failures. A successful first manual run is required to establish actual account and sandbox compatibility; CI does not use your account.
+Choose an interval (6, 12, 24 or 168 hours), enable automatic generation and save the schedule. Windows runs the worker when the current user is signed in. Missed runs can be picked up later; the app does not keep a background service running or wake the PC.
+
+## Storage and privacy
+
+Settings, reference photos, history and the wallpaper gallery live under `%LOCALAPPDATA%\ParallelLife`, outside the repository. Changing reference photos requires renewed consent. ParallelLife does not read or copy Codex credentials. Generated originals are also retained by Codex in its own artifact directory.
+
+## Updating
+
+Close the app, run `git pull` in the checkout and launch `Start.cmd` again. For a ZIP installation, download and extract the updated source to the same location with the app closed. Disable the schedule before moving or deleting the application directory.
+
+## Development
+
+The application uses PowerShell 5.1, WinForms and native Windows APIs.
+
+| File | Responsibility |
+| --- | --- |
+| `App.ps1` | User interface and settings |
+| `Generate.ps1` | Generation workflow, history and retention |
+| `Codex.ps1` | Local Codex CLI integration |
+| `Wallpaper.ps1` | Image sizing and desktop wallpaper |
+| `Schedule.ps1` | Windows Task Scheduler integration |
+| `Director.md` | Creative instructions |
+
+[Agent instructions](AGENTS.md) · [Architecture plan](PLAN.md) · [Integration contract](CONTRACT.md) · [Tests](tests/) · [Windows CI](https://github.com/Bl0ck154/ParallelLife/actions/workflows/windows-offline.yml)
+
+Tests use synthetic data and mocked model calls. No live generation runs in CI.
