@@ -6,6 +6,7 @@ on:
       - lead/integration-20261127
       - lead/native-codex-20261127
       - lead/local-simplify
+      - lead/creative-variety-20261127
 jobs:
   offline:
     runs-on: windows-2022
@@ -23,6 +24,8 @@ jobs:
             $null = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName,[ref]$tokens,[ref]$errors)
             if ($errors.Count) { throw ($errors | Out-String) }
           }
+      - name: Creative direction
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Test-Creativity.ps1
       - name: Agent A
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Test-A.ps1
       - name: Agent B
