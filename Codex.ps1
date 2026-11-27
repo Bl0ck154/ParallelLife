@@ -27,6 +27,21 @@ function Assert-ParallelCodexPlainPath {
     }
 }
 
+function Find-ParallelCodexInDirectory {
+    param([string]$Directory)
+    if (-not $Directory -or -not [IO.Path]::IsPathRooted($Directory)) { return }
+    $direct = Join-Path $Directory 'codex.exe'
+    if (Test-Path -LiteralPath $direct -PathType Leaf) { return $direct }
+    # Official npm distribution layout, including nested optional dependencies.
+    $modules = Join-Path $Directory 'node_modules\@openai'
+    $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    $target = if ($arch -eq 'ARM64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+    $package = if ($arch -eq 'ARM64') { 'codex-win32-arm64' } else { 'codex-win32-x64' }
+    foreach ($base in @((Join-Path $modules $package), (Join-Path $modules "codex\node_modules\@openai\$package"), (Join-Path $modules 'codex'))) {
+        $candidate = Join-Path $base "vendor\$target\bin\codex.exe"
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+}
 function Get-ParallelCodexExecutable {
     param([AllowEmptyString()][string]$CodexPath)
     if ([string]::IsNullOrWhiteSpace($CodexPath)) {
@@ -34,30 +49,28 @@ function Get-ParallelCodexExecutable {
         if ($cmd) { $CodexPath = $cmd.Source }
         else {
             $shim = Get-Command codex.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($shim) {
-                # Known official npm layout; never execute or parse the CMD shim.
-                $modules = Join-Path (Split-Path -Parent $shim.Source) 'node_modules\@openai'
-                $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-                $target = if ($arch -eq 'ARM64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
-                $package = if ($arch -eq 'ARM64') { 'codex-win32-arm64' } else { 'codex-win32-x64' }
-                foreach ($base in @((Join-Path $modules $package), (Join-Path $modules "codex\node_modules\@openai\$package"), (Join-Path $modules 'codex'))) {
-                    $candidate = Join-Path $base "vendor\$target\bin\codex.exe"
-                    if (Test-Path -LiteralPath $candidate -PathType Leaf) { $CodexPath = $candidate; break }
-                }
+            $directories = @()
+            if ($shim) { $directories += Split-Path -Parent $shim.Source }
+            # Explorer and Task Scheduler can inherit a PATH from before installation.
+            $directories += @(
+                (Join-Path $env:APPDATA 'npm'),
+                (Join-Path $env:USERPROFILE '.local\bin'),
+                (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'),
+                (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps')
+            )
+            foreach ($dir in $directories) {
+                $candidate = Find-ParallelCodexInDirectory $dir
+                if ($candidate) { $CodexPath = $candidate; break }
             }
         }
     }
     if ([string]::IsNullOrWhiteSpace($CodexPath)) {
-        $failure = [InvalidOperationException]::new('Codex CLI not found. Install/sign in to the official CLI and configure the native codex.exe path.')
-        $failure.Data['ParallelLifeCode'] = 'CodexNotFound'
-        throw $failure
+        throw (New-ParallelCodexError 'CodexNotFound' 'Codex CLI not found. Install/sign in to the official CLI or select codex.exe.')
     }
     $path = Get-ParallelCodexLocalPath $CodexPath
     if ([IO.Path]::GetFileName($path) -ine 'codex.exe' -or
         -not (Test-Path -LiteralPath $path -PathType Leaf)) {
-        $failure = [InvalidOperationException]::new('CodexPath must point to the official native codex.exe, not a script or command shim.')
-        $failure.Data['ParallelLifeCode'] = 'CodexNotFound'
-        throw $failure
+        throw (New-ParallelCodexError 'CodexNotFound' 'CodexPath must point to the official native codex.exe, not a script or command shim.')
     }
     $path
 }
@@ -217,12 +230,12 @@ function Invoke-ParallelCodexProcess {
         while ($true) {
             if ($CaptureThread -and $firstLine.IsCompleted -and $null -eq $stdout) {
                 if ($firstLine.IsFaulted -or $firstLine.IsCanceled) { throw 'Could not read Codex thread event.' }
-                $threadId = Get-ParallelCodexThreadId $firstLine.Result
+                if ($firstLine.Result) { $threadId = Get-ParallelCodexThreadId $firstLine.Result }
                 # Discard subsequent JSONL, including any inline image bytes.
                 $stdout = $process.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
             }
             if (Test-Path -LiteralPath $cancel) { throw [OperationCanceledException]::new('Codex generation cancelled.') }
-            if ($clock.Elapsed.TotalSeconds -ge $TimeoutSeconds) { throw [TimeoutException]::new('Codex generation timed out.') }
+            if ($clock.Elapsed.TotalSeconds -ge $TimeoutSeconds) { throw (New-ParallelCodexError 'CodexTimeout' 'Codex generation timed out.') }
             if (-not $closed -and $write.IsCompleted) {
                 if ($write.IsFaulted -or $write.IsCanceled) { throw 'Codex did not accept the generation request.' }
                 $process.StandardInput.Close()
@@ -230,7 +243,7 @@ function Invoke-ParallelCodexProcess {
             }
             if ($process.WaitForExit(100)) { break }
         }
-        if ($process.ExitCode -ne 0) { throw "Codex CLI failed (exit $($process.ExitCode)). Check local CLI sign-in and image availability." }
+        if ($process.ExitCode -ne 0) { throw (New-ParallelCodexError 'CodexFailed' "Codex CLI failed (exit $($process.ExitCode)). Check local CLI sign-in and image availability.") }
         if (-not $closed) { throw 'Codex exited before accepting the generation request.' }
         if ($CaptureThread) {
             if (-not $threadId) {
@@ -267,7 +280,11 @@ function Invoke-ParallelCodexRunner {
         '--disable','apps','--disable','hooks','--disable','request_permissions_tool','--enable','image_generation',
         '--json','--ephemeral','--skip-git-repo-check','--cd',$JobDir,
         '--output-schema',$schema,'--output-last-message',(Join-Path $JobDir 'result.json'))
-    foreach ($reference in $References) { $cliArgs += @('--image',$reference) }
+    foreach ($reference in $References) {
+        $relative = $reference.Substring($JobDir.TrimEnd('\','/').Length + 1)
+        if ($relative.Contains(',')) { throw 'Staged reference filename contains a comma.' }
+        $cliArgs += @('--image',$relative)
+    }
     $cliArgs += '-'
     $started = [DateTime]::UtcNow
     $threadId = Invoke-ParallelCodexProcess -Executable $exe -Arguments $cliArgs -JobDir $JobDir -Prompt $Prompt -TimeoutSeconds $TimeoutSeconds -CaptureThread

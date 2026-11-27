@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [string]$DataRoot = (Join-Path $env:LOCALAPPDATA 'ParallelLife'),
-    [switch]$NoGui
+    [switch]$NoGui,
+    [switch]$CheckUi
 )
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
@@ -217,6 +218,7 @@ function Set-PLScheduleSettings([string]$Root, $Settings, [bool]$Enabled, [int]$
 }
 
 if ($NoGui) { return }
+. (Join-Path $PSScriptRoot 'Codex.ps1')
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [Windows.Forms.Application]::EnableVisualStyles()
@@ -448,7 +450,13 @@ try {
         } catch { Show-PLError $_.Exception.Message }
     }
     function Update-PLCodexLabel {
-        $codexLabel.Text = if ($settings.codexPath) { [string]$settings.codexPath } else { 'Codex: auto-detect' }
+        try {
+            $path = Get-ParallelCodexExecutable $settings.codexPath
+            $codexLabel.Text = 'Codex found'
+            $codexLabel.AccessibleDescription = $path
+        } catch {
+            $codexLabel.Text = 'Codex not found - choose executable'
+        }
     }
     $chooseCodex.Add_Click({
         $dialog = New-Object Windows.Forms.OpenFileDialog
@@ -586,7 +594,14 @@ try {
     Update-PLConsent
     Refresh-PLUI
     $timer.Start()
-    try { [void]$form.ShowDialog() } finally {
+    try {
+        if ($CheckUi) {
+            $form.CreateControl()
+            $form.PerformLayout()
+            if ($generate.Text -ne 'Generate' -or $layout.Controls.Count -ne 8) { throw 'Unexpected form structure.' }
+            Write-Output 'WinForms construction and layout PASS'
+        } else { [void]$form.ShowDialog() }
+    } finally {
         $timer.Dispose()
         if ($preview.Image) { $preview.Image.Dispose() }
         if ($script:plManual) { $script:plManual.Dispose() }
@@ -594,6 +609,7 @@ try {
         $form.Dispose()
     }
 } catch {
+    if ($CheckUi) { throw }
     [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'ParallelLife','OK','Error')
 } finally {
     if ($locked) { $mutex.ReleaseMutex() }
