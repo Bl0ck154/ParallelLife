@@ -153,7 +153,12 @@ try {
         try {
             $p.References = @((Join-Path $link 'ref.png'))
             Assert-AThrows { Invoke-ParallelCodex @p } 'Reparse points'
-        } finally { Remove-Item -LiteralPath $link -Force }
+        } finally {
+            # Windows PowerShell 5.1 Remove-Item can throw on junctions.
+            # Nonrecursive directory deletion unlinks the junction only.
+            if ($windows) { [IO.Directory]::Delete($link, $false) }
+            else { Remove-Item -LiteralPath $link -Force }
+        }
     }
     $p = New-AJob; $p.CodexPath = $fakeExe; $p.HistoryJson = '{'
     Assert-AThrows { Invoke-ParallelCodex @p } 'History'
