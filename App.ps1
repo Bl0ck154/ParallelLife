@@ -1,0 +1,566 @@
+[CmdletBinding()]
+param(
+    [string]$DataRoot = (Join-Path $env:LOCALAPPDATA 'ParallelLife'),
+    [switch]$NoGui
+)
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+
+function New-PLSettings {
+    [pscustomobject]@{
+        schemaVersion = 1; codexPath = ''; referenceConsent = $false
+        consentFingerprint = ''; autoEnabled = $false; intervalHours = 24
+        dailyTime = '09:00'; maxHistory = 100; creativeFreedom = $true
+    }
+}
+function Read-PLJson([string]$Path) {
+    ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8))
+}
+function Get-PLSettings([string]$Root) {
+    $path = Join-Path $Root 'settings.json'
+    if (-not (Test-Path -LiteralPath $path)) { return New-PLSettings }
+    $s = Read-PLJson $path
+    if ($null -eq $s -or $s -isnot [pscustomobject]) { throw 'Invalid settings.json.' }
+    foreach ($p in (New-PLSettings).PSObject.Properties.Name) {
+        if (-not $s.PSObject.Properties[$p]) { throw "Missing setting: $p" }
+    }
+    if ($s.schemaVersion -ne 1 -or $s.referenceConsent -isnot [bool] -or
+        $s.autoEnabled -isnot [bool] -or $s.creativeFreedom -isnot [bool] -or
+        $s.codexPath -isnot [string] -or $s.consentFingerprint -isnot [string] -or
+        $s.intervalHours -notin @(6,12,24,168) -or $s.dailyTime -isnot [string] -or
+        $s.dailyTime -notmatch '^(?:[01][0-9]|2[0-3]):[0-5][0-9]$' -or
+        $s.maxHistory -isnot [ValueType] -or $s.maxHistory -lt 1) {
+        throw 'Invalid settings.json values.'
+    }
+    return $s
+}
+function Save-PLSettings([string]$Root, $Settings) {
+    $path = Join-Path $Root 'settings.json'
+    $temp = Join-Path $Root ('.settings-' + [guid]::NewGuid().ToString() + '.tmp')
+    try {
+        $json = ConvertTo-Json -InputObject $Settings -Depth 10
+        [IO.File]::WriteAllText($temp, $json, (New-Object Text.UTF8Encoding($false)))
+        if ([IO.File]::Exists($path)) { [IO.File]::Replace($temp, $path, [NullString]::Value) }
+        else { [IO.File]::Move($temp, $path) }
+    } finally {
+        if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
+    }
+}
+function Assert-PLDirectory([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force
+    if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Unsafe directory: $Path"
+    }
+}
+function Get-PLFingerprint([string]$Root) {
+    $refs = Join-Path $Root 'references'
+    Assert-PLDirectory $Root
+    Assert-PLDirectory $refs
+    $files = @(Get-ChildItem -LiteralPath $refs -Force | Where-Object {
+        -not $_.PSIsContainer -and $_.Extension -in @('.jpg','.jpeg','.png')
+    })
+    if ($files.Count -lt 1 -or $files.Count -gt 5) { throw 'Add 1 to 5 JPG, JPEG or PNG reference files.' }
+    $hashes = @(
+        foreach ($file in $files) {
+            if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Reference links are not allowed.' }
+            (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToUpperInvariant()
+        }
+    )
+    [Array]::Sort($hashes, [StringComparer]::Ordinal)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes(($hashes -join [char]10))
+        return ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-','')
+    } finally { $sha.Dispose() }
+}
+function Test-PLConsent($Settings, [string]$Fingerprint) {
+    return ($Settings.referenceConsent -and $Fingerprint -match '^[a-fA-F0-9]{64}$' -and
+        $Settings.consentFingerprint -eq $Fingerprint)
+}
+function Clear-PLConsent($Settings) {
+    $Settings.referenceConsent = $false
+    $Settings.consentFingerprint = ''
+}
+function Sync-PLConsent([string]$Root, $Settings, [string]$Fingerprint) {
+    if (($Settings.referenceConsent -or $Settings.consentFingerprint) -and
+        -not (Test-PLConsent $Settings $Fingerprint)) {
+        Clear-PLConsent $Settings
+        Save-PLSettings $Root $Settings
+    }
+}
+function Quote-PLArgument([string]$Value) {
+    # CommandLineToArgvW: double backslashes preceding a quote or closing quote.
+    return '"' + [regex]::Replace($Value, '(\\*)("|$)', {
+        param($m)
+        if ($m.Groups[2].Value -eq '"') { return $m.Groups[1].Value + $m.Groups[1].Value + '\"' }
+        return $m.Groups[1].Value + $m.Groups[1].Value
+    }) + '"'
+}
+function New-PLWorkerArguments(
+    [string]$WorkerPath, [string]$Root,
+    [ValidateSet('Manual','Feedback')][string]$Mode,
+    [guid]$Id, [string]$Rating
+) {
+    $argsList = @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',
+        $WorkerPath,'-Mode',$Mode,'-DataRoot',$Root)
+    if ($Mode -eq 'Manual') { $argsList += @('-JobId',$Id.ToString()) }
+    else {
+        if ($Rating -notin @('like','dislike','clear','favorite','unfavorite')) { throw 'Invalid rating.' }
+        $argsList += @('-FeedbackId',$Id.ToString(),'-Rating',$Rating)
+    }
+    return (($argsList | ForEach-Object { Quote-PLArgument $_ }) -join ' ')
+}
+function Start-PLWorker([string]$Root, [string]$Mode, [guid]$Id, [string]$Rating) {
+    $path = Join-Path $PSScriptRoot 'Generate.ps1'
+    if (-not [IO.File]::Exists($path)) { throw 'Generate.ps1 is not installed yet.' }
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = Join-Path $PSHOME 'powershell.exe'
+    $info.Arguments = New-PLWorkerArguments $path $Root $Mode $Id $Rating
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    return [Diagnostics.Process]::Start($info)
+}
+function Request-PLCancel([string]$Root, [guid]$JobId) {
+    $jobs = Join-Path $Root 'jobs'
+    if (-not (Test-Path -LiteralPath $jobs)) { return $false }
+    Assert-PLDirectory $Root
+    Assert-PLDirectory $jobs
+    $job = Join-Path $jobs $JobId.ToString()
+    if (-not (Test-Path -LiteralPath $job)) { return $false }
+    Assert-PLDirectory $job
+    $marker = Join-Path $job 'cancel.request'
+    # CreateNew never overwrites an existing file or follows an existing link.
+    try {
+        $stream = [IO.File]::Open($marker, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+        $stream.Dispose()
+    } catch [IO.IOException] {
+        if (-not [IO.File]::Exists($marker)) { throw }
+        $item = Get-Item -LiteralPath $marker -Force
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unsafe cancellation marker.' }
+    }
+    return $true
+}
+function Get-PLCurrent([string]$Root) {
+    $path = Join-Path $Root 'history.json'
+    if (-not [IO.File]::Exists($path)) { return }
+    $items = @(Read-PLJson $path)
+    if ($items.Count -eq 0) { return }
+    $item = $items | Sort-Object createdUtc -Descending | Select-Object -First 1
+    $id = [guid]::Empty
+    if (-not [guid]::TryParse([string]$item.id, [ref]$id)) { throw 'Invalid history ID.' }
+    $file = [string]$item.imageFile
+    if ([IO.Path]::GetFileName($file) -ne $file -or $file -match '[:/\\]' -or
+        [IO.Path]::GetExtension($file) -notin @('.jpg','.png') -or
+        [IO.Path]::GetFileNameWithoutExtension($file) -ne $id.ToString()) {
+        throw 'Invalid wallpaper path in history.'
+    }
+    $gallery = Join-Path $Root 'wallpapers'
+    Assert-PLDirectory $Root
+    Assert-PLDirectory $gallery
+    $imagePath = Join-Path $gallery $file
+    $image = Get-Item -LiteralPath $imagePath -Force
+    if ($image.PSIsContainer -or ($image.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Unsafe wallpaper file.'
+    }
+    return [pscustomobject]@{ Record = $item; Path = $imagePath }
+}
+function Read-PLStatus([string]$Root) {
+    $path = Join-Path $Root 'status.json'
+    if (-not [IO.File]::Exists($path)) { return }
+    $value = Read-PLJson $path
+    if ($null -eq $value -or $value -isnot [pscustomobject] -or
+        -not $value.PSObject.Properties['jobId'] -or -not $value.PSObject.Properties['state'] -or
+        -not $value.PSObject.Properties['message'] -or
+        $value.state -notin @('idle','running','succeeded','failed','cancelled')) {
+        throw 'Invalid worker status.'
+    }
+    return $value
+}
+function Get-PLJobResult($Status, [guid]$JobId, [int]$ExitCode) {
+    if ($null -ne $Status -and $Status.jobId -eq $JobId.ToString() -and
+        $Status.state -in @('succeeded','failed','cancelled')) {
+        return ([string]$Status.state + ': ' + [string]$Status.message)
+    }
+    if ($ExitCode -eq 2) { return 'Cancelled.' }
+    if ($ExitCode -eq 0) { return 'Worker exited; no matching terminal status was found.' }
+    return "Worker failed (exit $ExitCode). Another generation may already be running."
+}
+function Set-PLScheduleSettings([string]$Root, $Settings, [bool]$Enabled, [int]$Interval,
+    [string]$Time, [string]$WorkerPath, [scriptblock]$ApplySchedule) {
+    if ($Interval -notin @(6,12,24,168) -or $Time -notmatch '^(?:[01][0-9]|2[0-3]):[0-5][0-9]$') {
+        throw 'Invalid schedule.'
+    }
+    $oldInterval = $Settings.intervalHours
+    $oldTime = $Settings.dailyTime
+    # Worker sees disabled state before removing a task; enabling also has valid settings
+    # before the scheduler can launch it.
+    $Settings.autoEnabled = $Enabled
+    $Settings.intervalHours = $Interval
+    $Settings.dailyTime = $Time
+    try {
+        Save-PLSettings $Root $Settings
+        & $ApplySchedule -DataRoot $Root -Enabled $Enabled -IntervalHours $Interval -DailyTime $Time -WorkerPath $WorkerPath | Out-Null
+    } catch {
+        $failure = $_
+        # Fail closed if registration/removal failed; user can retry to reconcile task.
+        $Settings.autoEnabled = $false
+        $Settings.intervalHours = $oldInterval
+        $Settings.dailyTime = $oldTime
+        Save-PLSettings $Root $Settings
+        throw "Schedule change failed; automatic generation disabled in settings. $($failure.Exception.Message)"
+    }
+}
+
+if ($NoGui) { return }
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+[Windows.Forms.Application]::EnableVisualStyles()
+
+$DataRoot = [IO.Path]::GetFullPath($DataRoot)
+# One settings editor per root. Worker uses its own generation/history mutex.
+$rootKey = $DataRoot.TrimEnd([char[]]'\/').ToUpperInvariant()
+$sha = [Security.Cryptography.SHA256]::Create()
+try { $mutexKey = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($rootKey))).Replace('-','') }
+finally { $sha.Dispose() }
+$mutex = New-Object Threading.Mutex($false, ('Local\ParallelLife.UI.' + $mutexKey))
+$locked = $false
+try {
+    try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
+    if (-not $locked) {
+        [void][Windows.Forms.MessageBox]::Show('ParallelLife is already open for this data folder.')
+        return
+    }
+    [void][IO.Directory]::CreateDirectory($DataRoot)
+    Assert-PLDirectory $DataRoot
+    foreach ($name in @('references','wallpapers')) {
+        $dir = Join-Path $DataRoot $name
+        [void][IO.Directory]::CreateDirectory($dir)
+        Assert-PLDirectory $dir
+    }
+    $settings = Get-PLSettings $DataRoot
+    $script:plManual = $null
+    $script:plJobId = [guid]::Empty
+    $script:plFeedback = $null
+    $script:plCancelPending = $false
+    $script:plCancelRequested = $false
+    $script:plCurrent = $null
+    $script:plPreviewPath = ''
+    $script:plNotice = ''
+    $script:plStatus = $null
+    $script:plFingerprint = ''
+    $script:plConsentError = ''
+
+    $form = New-Object Windows.Forms.Form
+    $form.Text = 'ParallelLife'
+    $form.ClientSize = New-Object Drawing.Size(690, 605)
+    $form.MinimumSize = New-Object Drawing.Size(580, 600)
+    $form.StartPosition = 'CenterScreen'
+    $form.AutoScaleMode = 'Dpi'
+    $layout = New-Object Windows.Forms.TableLayoutPanel
+    $layout.Dock = 'Fill'
+    $layout.Padding = New-Object Windows.Forms.Padding(12)
+    $layout.ColumnCount = 1
+    $layout.RowCount = 7
+    [void]$layout.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent',100)))
+    [void]$layout.RowStyles.Add((New-Object Windows.Forms.RowStyle('Percent',100)))
+    foreach ($height in @(44,38,38,38,38,62)) {
+        [void]$layout.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',$height)))
+    }
+    $form.Controls.Add($layout)
+    $preview = New-Object Windows.Forms.PictureBox
+    $preview.Dock = 'Fill'
+    $preview.SizeMode = 'Zoom'
+    $preview.BackColor = [Drawing.Color]::FromArgb(30,30,30)
+    $preview.AccessibleName = 'Last successfully applied wallpaper'
+    $layout.Controls.Add($preview,0,0)
+    $concept = New-Object Windows.Forms.Label
+    $concept.Dock = 'Fill'
+    $concept.AutoEllipsis = $true
+    $concept.Text = 'No wallpaper generated yet.'
+    $layout.Controls.Add($concept,0,1)
+
+    function New-PLRow([int]$Index) {
+        $row = New-Object Windows.Forms.FlowLayoutPanel
+        $row.Dock = 'Fill'
+        $row.WrapContents = $false
+        $row.AutoScroll = $true
+        $layout.Controls.Add($row,0,$Index)
+        return $row
+    }
+    function Add-PLButton($Row,[string]$Text,[int]$Width) {
+        $button = New-Object Windows.Forms.Button
+        $button.Text = $Text; $button.Width = $Width; $button.Height = 30
+        $Row.Controls.Add($button)
+        return $button
+    }
+    function Add-PLLabel($Row,[string]$Text) {
+        $label = New-Object Windows.Forms.Label
+        $label.Text = $Text; $label.AutoSize = $true
+        $label.Margin = New-Object Windows.Forms.Padding(3,8,3,3)
+        $Row.Controls.Add($label)
+        return $label
+    }
+    $actions = New-PLRow 2
+    $generate = Add-PLButton $actions 'Generate' 100
+    $cancel = Add-PLButton $actions 'Cancel' 80
+    $openRefs = Add-PLButton $actions 'References' 105
+    $openGallery = Add-PLButton $actions 'Gallery' 85
+    $feedbackRow = New-PLRow 3
+    $like = Add-PLButton $feedbackRow 'Like' 75
+    $dislike = Add-PLButton $feedbackRow 'Dislike' 75
+    $clear = Add-PLButton $feedbackRow 'Clear rating' 100
+    $favorite = Add-PLButton $feedbackRow 'Favorite' 100
+    $ratingLabel = Add-PLLabel $feedbackRow ''
+    $consentRow = New-PLRow 4
+    $consent = Add-PLButton $consentRow 'Allow references' 145
+    $consentLabel = Add-PLLabel $consentRow 'Consent required.'
+    $scheduleRow = New-PLRow 5
+    $auto = New-Object Windows.Forms.CheckBox
+    $auto.Text = 'Automatic'; $auto.AutoSize = $true
+    $auto.Margin = New-Object Windows.Forms.Padding(3,8,3,3)
+    $auto.Checked = $settings.autoEnabled
+    $scheduleRow.Controls.Add($auto)
+    $interval = New-Object Windows.Forms.ComboBox
+    $interval.DropDownStyle = 'DropDownList'; $interval.Width = 105
+    foreach ($label in @('Every 6h','Every 12h','Daily','Weekly')) { [void]$interval.Items.Add($label) }
+    $hours = @(6,12,24,168)
+    $interval.SelectedIndex = [Array]::IndexOf($hours,[int]$settings.intervalHours)
+    $scheduleRow.Controls.Add($interval)
+    [void](Add-PLLabel $scheduleRow 'Daily time')
+    $time = New-Object Windows.Forms.TextBox
+    $time.Width = 58; $time.Text = $settings.dailyTime
+    $time.AccessibleName = 'Daily local time HH:mm'
+    $scheduleRow.Controls.Add($time)
+    $saveSchedule = Add-PLButton $scheduleRow 'Save schedule' 115
+    $status = New-Object Windows.Forms.Label
+    $status.Dock = 'Fill'
+    $status.Text = 'Ready.'
+    $layout.Controls.Add($status,0,6)
+
+    function Show-PLError([string]$Message) {
+        [void][Windows.Forms.MessageBox]::Show($form,$Message,'ParallelLife','OK','Warning')
+    }
+    function Update-PLConsent {
+        try {
+            $script:plFingerprint = Get-PLFingerprint $DataRoot
+            $script:plConsentError = ''
+        } catch {
+            $script:plFingerprint = ''
+            $script:plConsentError = $_.Exception.Message
+        }
+        Sync-PLConsent $DataRoot $settings $script:plFingerprint
+        $valid = Test-PLConsent $settings $script:plFingerprint
+        $consent.Text = if ($valid) { 'Revoke consent' } else { 'Allow references' }
+        $consentLabel.Text = if ($valid) { 'Allowed for these files.' }
+            elseif ($script:plConsentError) { $script:plConsentError } else { 'Consent required.' }
+        $consent.Enabled = $valid -or -not [string]::IsNullOrEmpty($script:plFingerprint)
+    }
+    function Update-PLPreview {
+        $current = Get-PLCurrent $DataRoot
+        if ($null -eq $current) {
+            $script:plCurrent = $null
+            if ($preview.Image) { $preview.Image.Dispose(); $preview.Image = $null }
+            $script:plPreviewPath = ''
+            $concept.Text = 'No wallpaper generated yet.'
+            $ratingLabel.Text = ''
+            return
+        }
+        if ($script:plPreviewPath -ne $current.Path) {
+            $stream = [IO.File]::Open($current.Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,
+                ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+            try {
+                $source = [Drawing.Image]::FromStream($stream)
+                try { $bitmap = New-Object Drawing.Bitmap($source) } finally { $source.Dispose() }
+            } finally { $stream.Dispose() }
+            $oldImage = $preview.Image
+            $preview.Image = $bitmap
+            if ($oldImage) { $oldImage.Dispose() }
+            $script:plPreviewPath = $current.Path
+        }
+        $script:plCurrent = $current.Record
+        $concept.Text = [string]$current.Record.concept
+        $favorite.Text = if ($current.Record.favorite) { 'Unfavorite' } else { 'Favorite' }
+        $ratingLabel.Text = if ($current.Record.rating) { 'Rated: ' + $current.Record.rating } else { 'Not rated' }
+    }
+    function Refresh-PLUI {
+        $script:plStatus = $null
+        $stateWarning = ''
+        try { $script:plStatus = Read-PLStatus $DataRoot }
+        catch { $stateWarning = 'Worker status unavailable.' }
+        try {
+            if ($script:plManual) {
+                if ($script:plManual.HasExited) {
+                    $script:plNotice = Get-PLJobResult $script:plStatus $script:plJobId $script:plManual.ExitCode
+                    $script:plManual.Dispose()
+                    $script:plManual = $null
+                    $script:plCancelPending = $false
+                } elseif ($script:plCancelPending) {
+                    if (Request-PLCancel $DataRoot $script:plJobId) {
+                        $script:plCancelPending = $false
+                        $script:plNotice = 'Cancellation requested.'
+                    }
+                }
+            }
+            if ($script:plFeedback -and $script:plFeedback.HasExited) {
+                $script:plNotice = if ($script:plFeedback.ExitCode -eq 0) { 'Feedback saved.' }
+                    else { 'Feedback not saved. Retry when the worker is idle.' }
+                $script:plFeedback.Dispose()
+                $script:plFeedback = $null
+            }
+            try { Update-PLPreview }
+            catch {
+                $script:plCurrent = $null
+                $concept.Text = 'Wallpaper preview unavailable.'
+                $ratingLabel.Text = ''
+                if ($preview.Image) { $preview.Image.Dispose(); $preview.Image = $null }
+                $script:plPreviewPath = ''
+            }
+            $workerText = if ($script:plStatus) {
+                [string]$script:plStatus.state + ': ' + [string]$script:plStatus.message
+            } elseif ($stateWarning) { $stateWarning } else { 'Ready.' }
+            if ($script:plManual -and (-not $script:plStatus -or $script:plStatus.jobId -ne $script:plJobId.ToString())) {
+                $workerText = 'Starting manual generation...'
+            }
+            $status.Text = if ($script:plNotice) { $script:plNotice + [Environment]::NewLine + $workerText } else { $workerText }
+        } catch { $status.Text = 'Could not refresh state: ' + $_.Exception.Message }
+        $busy = $null -ne $script:plManual -or $null -ne $script:plFeedback
+        $generate.Enabled = -not $busy
+        $cancel.Enabled = $null -ne $script:plManual -and -not $script:plCancelRequested
+        foreach ($button in @($like,$dislike,$clear,$favorite)) {
+            $button.Enabled = -not $busy -and $null -ne $script:plCurrent
+        }
+    }
+    function Send-PLFeedback([string]$Rating) {
+        if ($script:plManual -or $script:plFeedback -or -not $script:plCurrent) { return }
+        try {
+            $script:plFeedback = Start-PLWorker $DataRoot 'Feedback' ([guid]$script:plCurrent.id) $Rating
+            $script:plNotice = 'Saving feedback...'
+            Refresh-PLUI
+        } catch { Show-PLError $_.Exception.Message }
+    }
+    $generate.Add_Click({
+        try {
+            Update-PLConsent
+            if (-not (Test-PLConsent $settings $script:plFingerprint)) { throw 'Add reference photos and explicitly allow their use before generating.' }
+            $script:plJobId = [guid]::NewGuid()
+            $script:plManual = Start-PLWorker $DataRoot 'Manual' $script:plJobId ''
+            $script:plCancelPending = $false
+            $script:plCancelRequested = $false
+            $script:plNotice = ''
+            Refresh-PLUI
+        } catch { Show-PLError $_.Exception.Message }
+    })
+    $cancel.Add_Click({
+        if ($script:plManual -and -not $script:plManual.HasExited) {
+            $script:plCancelPending = $true
+            $script:plCancelRequested = $true
+            $script:plNotice = 'Requesting cancellation...'
+            Refresh-PLUI
+        }
+    })
+    $openRefs.Add_Click({
+        try {
+            $dir = Join-Path $DataRoot 'references'
+            Assert-PLDirectory $dir
+            Invoke-Item -LiteralPath $dir
+        } catch { Show-PLError $_.Exception.Message }
+    })
+    $openGallery.Add_Click({
+        try {
+            $dir = Join-Path $DataRoot 'wallpapers'
+            Assert-PLDirectory $dir
+            Invoke-Item -LiteralPath $dir
+        } catch { Show-PLError $_.Exception.Message }
+    })
+    $consent.Add_Click({
+        try {
+            Update-PLConsent
+            if (Test-PLConsent $settings $script:plFingerprint) {
+                Clear-PLConsent $settings
+                Save-PLSettings $DataRoot $settings
+            } else {
+                if (-not $script:plFingerprint) { throw 'Add 1 to 5 reference photos first.' }
+                $confirmedFingerprint = $script:plFingerprint
+                $answer = [Windows.Forms.MessageBox]::Show($form,
+                    'Allow the installed signed-in Codex CLI to send these reference photos to its generation service for personalized wallpaper? This is not offline processing. Consent covers only these file contents; changing them requires new consent.',
+                    'Reference consent','YesNo','Question','Button2')
+                if ($answer -eq 'Yes') {
+                    if ((Get-PLFingerprint $DataRoot) -ne $confirmedFingerprint) { throw 'References changed. Review and consent again.' }
+                    $settings.referenceConsent = $true
+                    $settings.consentFingerprint = $confirmedFingerprint
+                    Save-PLSettings $DataRoot $settings
+                }
+            }
+            Update-PLConsent
+        } catch { Show-PLError $_.Exception.Message }
+    })
+    $like.Add_Click({ Send-PLFeedback 'like' })
+    $dislike.Add_Click({ Send-PLFeedback 'dislike' })
+    $clear.Add_Click({ Send-PLFeedback 'clear' })
+    $favorite.Add_Click({
+        if ($script:plCurrent) {
+            if ($script:plCurrent.favorite) { Send-PLFeedback 'unfavorite' } else { Send-PLFeedback 'favorite' }
+        }
+    })
+    $saveSchedule.Add_Click({
+        try {
+            Update-PLConsent
+            if ($auto.Checked -and -not (Test-PLConsent $settings $script:plFingerprint)) { throw 'Allow reference use before enabling automatic generation.' }
+            $schedulePath = Join-Path $PSScriptRoot 'Schedule.ps1'
+            $workerPath = Join-Path $PSScriptRoot 'Generate.ps1'
+            if (-not [IO.File]::Exists($schedulePath)) { throw 'Schedule.ps1 is not installed yet.' }
+            if ($auto.Checked -and -not [IO.File]::Exists($workerPath)) { throw 'Generate.ps1 is not installed yet.' }
+            . $schedulePath
+            Set-PLScheduleSettings $DataRoot $settings $auto.Checked $hours[$interval.SelectedIndex] $time.Text $workerPath {
+                param($DataRoot,$Enabled,$IntervalHours,$DailyTime,$WorkerPath)
+                Set-ParallelSchedule -DataRoot $DataRoot -Enabled $Enabled -IntervalHours $IntervalHours -DailyTime $DailyTime -WorkerPath $WorkerPath
+            }
+            $script:plNotice = 'Schedule saved.'
+            Refresh-PLUI
+        } catch {
+            $auto.Checked = $settings.autoEnabled
+            $interval.SelectedIndex = [Array]::IndexOf($hours,[int]$settings.intervalHours)
+            $time.Text = $settings.dailyTime
+            Show-PLError $_.Exception.Message
+        }
+    })
+    $timer = New-Object Windows.Forms.Timer
+    $timer.Interval = 900
+    $timer.Add_Tick({ Refresh-PLUI })
+    $form.Add_Activated({
+        try { Update-PLConsent } catch { $consentLabel.Text = $_.Exception.Message }
+    })
+    $form.Add_FormClosing({
+        param($sender,$eventArgs)
+        if ($script:plCancelPending -and $script:plManual -and -not $script:plManual.HasExited) {
+            try {
+                if (-not (Request-PLCancel $DataRoot $script:plJobId)) {
+                    $eventArgs.Cancel = $true
+                    $status.Text = 'Waiting for the worker to create its cancellation directory.'
+                    return
+                }
+            } catch {
+                $eventArgs.Cancel = $true
+                Show-PLError $_.Exception.Message
+                return
+            }
+        }
+        # Disposing process handles never terminates the worker.
+        $timer.Stop()
+    })
+    Update-PLConsent
+    Refresh-PLUI
+    $timer.Start()
+    try { [void]$form.ShowDialog() } finally {
+        $timer.Dispose()
+        if ($preview.Image) { $preview.Image.Dispose() }
+        if ($script:plManual) { $script:plManual.Dispose() }
+        if ($script:plFeedback) { $script:plFeedback.Dispose() }
+        $form.Dispose()
+    }
+} catch {
+    [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'ParallelLife','OK','Error')
+} finally {
+    if ($locked) { $mutex.ReleaseMutex() }
+    $mutex.Dispose()
+}
