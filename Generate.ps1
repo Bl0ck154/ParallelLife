@@ -321,7 +321,11 @@ function Invoke-Worker {
                 'CodexCapabilityUnverified' { $message = 'Use official Codex CLI 0.163.0 or newer. Could not verify its version. No photos were submitted.' }
                 'CodexLoginRequired' { $message = 'Sign in to Codex with ChatGPT using codex login. No photos were submitted.' }
                 'CodexTimeout' { $message = 'Codex timed out. Try again; the previous wallpaper is unchanged.' }
-                'CodexFailed' { $message = 'Codex could not complete generation. Check CLI login, image quota and Windows sandbox setup.' }
+                'CodexFailed' {
+                    $diagnostic = $_.Exception.Data['ParallelLifeDiagnostic']
+                    $message = if ($diagnostic -is [string] -and $diagnostic -match '^Codex failed \(exit -?\d+, (?:before|after) session start\)\. (?:CLI (?:rejected|reported) [a-zA-Z .]+|No recognized cause was reported\.)$') { $diagnostic }
+                    else { 'Codex process failed without a recognized diagnostic.' }
+                }
                 'CodexImageMissing' { $message = 'Codex did not save an image for this session. Check image availability and quota.' }
                 'CodexNotFound' { $message = 'Codex CLI not found. Choose the installed native codex.exe in the app.' }
             }
