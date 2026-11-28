@@ -15,6 +15,13 @@ try {
         try { & $Action | Out-Null } catch { $thrown = $true }
         Assert-PL $thrown $Message
     }
+    $appRoot = Split-Path -Parent $PSScriptRoot
+    $version = Get-PLVersion $appRoot
+    Assert-PL ($version -match '^\d+\.\d+\.\d+$') 'Version read from VERSION'
+    Assert-PL ((Get-PLVersion $root) -eq 'dev') 'Missing version gracefully falls back to dev'
+    [IO.File]::WriteAllText((Join-Path $root 'VERSION'),'invalid')
+    Assert-PL ((Get-PLVersion $root) -eq 'dev') 'Malformed version gracefully falls back to dev'
+    [IO.File]::Delete((Join-Path $root 'VERSION'))
     $s = Get-PLSettings $root
     Assert-PL ($s.schemaVersion -eq 1 -and -not $s.referenceConsent -and -not $s.autoEnabled -and
         $s.intervalHours -eq 24 -and $s.dailyTime -eq '09:00') 'Safe defaults'

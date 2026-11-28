@@ -2,7 +2,7 @@
 
 Personal AI-generated desktop wallpapers for Windows. Give ParallelLife a few reference photos of yourself and it invents a new scene, generates the image and sets it as your wallpaper.
 
-**Status: alpha.** Windows offline and integration tests pass. Live image generation with a signed-in Codex account on the owner's PC still needs verification ([details](docs/codex-verification.md)).
+**Status: alpha.** The version is shown in the window title and stored in [VERSION](VERSION). Windows integration tests pass; the existing sandbox-profile assertion remains unresolved. Live generation with a signed-in Codex account needs independent verification ([details](docs/codex-verification.md)).
 
 ## Features
 
@@ -39,7 +39,7 @@ Settings, reference photos, history and the wallpaper gallery live under `%LOCAL
 
 ## Updating
 
-Close the app, run `git pull` in the checkout and launch `Start.cmd` again. For a ZIP installation, download and extract the updated source to the same location with the app closed. Disable the schedule before moving or deleting the application directory.
+Close the app, run `git pull` in the checkout and launch `Start.cmd` again. The title shows the installed version. The bundled Windows icon is `assets/ParallelLife.ico`; no installer or new runtime dependencies are required. For a ZIP installation, download and extract the updated source to the same location with the app closed. Disable the schedule before moving or deleting the application directory.
 
 ## Development
 

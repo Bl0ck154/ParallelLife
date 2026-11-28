@@ -20,9 +20,10 @@ function Run-Integration {
     $LASTEXITCODE
 }
 try {
-    foreach ($name in @('App.ps1','Generate.ps1','Codex.ps1','Wallpaper.ps1','Director.md','Schedule.ps1')) {
+    foreach ($name in @('App.ps1','Generate.ps1','Codex.ps1','Wallpaper.ps1','Director.md','Schedule.ps1','VERSION')) {
         Copy-Item -LiteralPath (Join-Path $source $name) -Destination $fixture
     }
+    Copy-Item -LiteralPath (Join-Path $source 'assets') -Destination $fixture -Recurse
     . (Join-Path $fixture 'App.ps1') -DataRoot $data -NoGui
     $b = [Drawing.Bitmap]::new(80,60)
     try { $b.Save((Join-Path (Join-Path $data 'references') 'test.png'),[Drawing.Imaging.ImageFormat]::Png) }
