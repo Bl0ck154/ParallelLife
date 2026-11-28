@@ -7,6 +7,7 @@ on:
       - lead/native-codex-20261127
       - lead/local-simplify
       - lead/creative-variety-20261127
+      - lead/gallery-history
       - lead/adaptive-creative-20261127
 jobs:
   offline:

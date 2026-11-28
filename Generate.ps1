@@ -404,13 +404,16 @@ function Invoke-Worker {
         $display = Get-ParallelDisplaySize
         if ($display.Width -lt 1 -or $display.Height -lt 1) { throw 'Invalid display size.' }
         $recent = @($latest | Select-Object -First 30 | Select-Object concept,favorite,rating)
+        $baseDirector = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Director.md'))
         $priorRotation = $null
         if ($latest.Count -gt 0 -and $latest[0].PSObject.Properties['creativeRotation']) { $priorRotation = $latest[0].creativeRotation }
-        $direction = Get-CreativeDirection -BaseText ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Director.md'))) -PriorState $priorRotation -AsRecord
+        $direction = Get-CreativeDirection -BaseText $baseDirector -PriorState $priorRotation -AsRecord
         $director = $direction.Text
+        $clock = [Diagnostics.Stopwatch]::StartNew()
         if (Test-Cancel $jobDir) { throw [OperationCanceledException]::new() }
         $result = Invoke-ParallelCodex -JobDir $jobDir -DirectorText $director -References $refs -HistoryJson (ConvertTo-Json -InputObject $recent -Depth 4 -Compress) -Width $display.Width -Height $display.Height -CodexPath $settings.codexPath -TimeoutSeconds 600
         if (Test-Cancel $jobDir) { throw [OperationCanceledException]::new() }
+        $generationSeconds = [math]::Round($clock.Elapsed.TotalSeconds,1)
         $stage = 'generated image validation'
         if ($result -isnot [pscustomobject] -or $result.Concept -isnot [string] -or [string]::IsNullOrWhiteSpace($result.Concept) -or $result.Concept.Length -gt 600) { throw 'Invalid generation metadata.' }
         $source = Get-ManagedImagePath $result.ImagePath $jobDir
@@ -428,6 +431,22 @@ function Invoke-Worker {
         $applied = $true
         $stage = 'history persistence'
         $record = [pscustomobject]@{id=$JobId;createdUtc=[DateTime]::UtcNow.ToString('o');concept=$result.Concept;imageFile=($JobId+'.jpg');favorite=$false;rating=$null;width=$size.Width;height=$size.Height}
+        # Optional local metadata belongs to this image and follows its retention.
+        # No reference paths, raw CLI output or prior history are persisted here.
+        $reported = $null
+        if ($result.PSObject.Properties['ImagePrompt'] -and $result.ImagePrompt -is [string] -and
+            -not [string]::IsNullOrWhiteSpace($result.ImagePrompt) -and $result.ImagePrompt.Length -le 4000) {
+            $reported = $result.ImagePrompt
+        }
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $directorVersion = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($baseDirector))).Replace('-','').ToLowerInvariant() }
+        finally { $sha.Dispose() }
+        $record | Add-Member -NotePropertyName generation -NotePropertyValue ([pscustomobject]@{
+            creativeMode=$direction.CreativeMode;presenceMode=$direction.PresenceMode
+            directorPrompt=$director;directorVersion=$directorVersion
+            reportedImagePrompt=$reported;generationSeconds=$generationSeconds
+            referenceCount=$refs.Count;displayWidth=$display.Width;displayHeight=$display.Height
+        })
         $record | Add-Member -NotePropertyName creativeRotation -NotePropertyValue $direction.Rotation
         $all = @($record) + $history
         $kept = @(Get-Retention $all $settings.maxHistory $JobId)

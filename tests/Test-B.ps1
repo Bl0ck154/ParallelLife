@@ -70,7 +70,7 @@ function Invoke-ParallelCodex {
             try { $b.Save($out,[Drawing.Imaging.ImageFormat]::Png) } finally { $b.Dispose() }
         }
     }
-    [pscustomobject]@{ImagePath=$out;Concept='Synthetic concept'}
+    [pscustomobject]@{ImagePath=$out;Concept='Synthetic concept';ImagePrompt='A synthetic image prompt'}
 }
 '@ | Set-Content -LiteralPath (Join-Path $fixture 'Codex.ps1') -Encoding UTF8
     @'
@@ -107,6 +107,7 @@ function Set-ParallelWallpaper {
     $h = @(Read-TestHistory)
     Assert ($h.Count -eq 1 -and $h[0].id -eq $id) 'success creates exactly one history record'
     Assert ($h[0].width -eq 80 -and $h[0].height -eq 45) 'crop preserves aspect ratio without upscaling'
+    Assert ($h[0].generation.reportedImagePrompt -eq 'A synthetic image prompt' -and $h[0].generation.directorPrompt -match 'Local calendar date:' -and $h[0].generation.directorVersion.Length -eq 64 -and $h[0].generation.referenceCount -eq 1 -and $h[0].generation.generationSeconds -ge 0) 'generation metadata persisted'
     $archive = Join-Path $data 'wallpapers'
     $file = Join-Path $archive $h[0].imageFile
     $bmp = [Drawing.Image]::FromFile($file)
@@ -120,7 +121,7 @@ function Set-ParallelWallpaper {
         Set-Behavior $behavior
         Assert ((Run-Worker) -eq 1) "$behavior fails safely"
         Assert ((@(Read-TestHistory)).Count -eq 1 -and (Get-ApplyCount) -eq 1) "$behavior leaves history and desktop untouched"
-        Assert ((Read-Status).wallpaperFile -eq ($id + '.png')) "$behavior preserves previous wallpaper reference"
+        Assert ((Read-Status).wallpaperFile -eq ($id + '.jpg')) "$behavior preserves previous wallpaper reference"
     }
     Assert (@(Get-ChildItem -LiteralPath $archive -File).Count -eq 1) 'no orphan archive on application failure'
     Set-Behavior 'cancel'
@@ -162,6 +163,7 @@ function Set-ParallelWallpaper {
     Assert ((Run-Worker @('-Mode','Feedback','-FeedbackId',$id,'-Rating','like')) -eq 0) 'like feedback works'
     $h = @(Read-TestHistory)
     Assert ($h[0].favorite -and $h[0].rating -eq 'like') 'feedback stored without generation'
+    Assert ($h[0].generation.reportedImagePrompt -eq 'A synthetic image prompt') 'feedback preserves metadata'
     Assert ([IO.File]::ReadAllText((Join-Path $data 'status.json')) -eq $statusBefore) 'feedback leaves status untouched'
     $settings.autoEnabled = $true
     $settings.intervalHours = 6

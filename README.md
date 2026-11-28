@@ -9,7 +9,7 @@ Personal AI-generated desktop wallpapers for Windows. Give ParallelLife a few re
 - Original scenes based on 1 to 5 reference photos, with no predefined themes.
 - Automatic wallpaper sizing for the primary display.
 - Manual generation or an optional Windows Task Scheduler schedule.
-- Gallery, favorites and feedback to guide future generations.
+- Gallery with image previews, concepts, saved creative instructions and the image prompt reported by Codex; favorites and feedback guide future generations.
 - Local application and storage; image generation uses the online Codex service through the installed, signed-in CLI. No additional proxy or API key is required.
 
 ## Getting started
@@ -35,7 +35,7 @@ Choose an interval (6, 12, 24 or 168 hours), enable automatic generation and sav
 
 ## Storage and privacy
 
-Settings, reference photos, history and the wallpaper gallery live under `%LOCALAPPDATA%\ParallelLife`, outside the repository. Changing reference photos requires renewed consent. ParallelLife does not read or copy Codex credentials. Generated originals are also retained by Codex in its own artifact directory.
+Settings, reference photos, history and the wallpaper gallery live under `%LOCALAPPDATA%\ParallelLife`, outside the repository. Changing reference photos requires renewed consent. ParallelLife does not read or copy Codex credentials. Generated originals are also retained by Codex in its own artifact directory. Gallery opens saved images and their local history details. Save copy opens the Windows Pictures folder by default; exports are independent of archive retention. Existing reference and wallpaper folders stay in place. New history entries store the actual creative instructions, selected nudges, duration and the image prompt reported by Codex if available. The reported prompt is not independently verified; older images have no recorded prompt. No raw CLI logs or reference paths are added to history.
 
 ## Updating
 
