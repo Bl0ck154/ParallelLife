@@ -11,3 +11,6 @@ Read PLAN.md, CONTRACT.md and your assigned task before editing. Work from main 
 - Tests use synthetic data and fake Codex runners by default; no paid or live calls in CI. Report Windows-only tests as pending until actually run. No fabricated success or images.
 - On the production development server, follow /opt/AGENTS.md; do not install services, build heavyweight dependencies or run image generation. Use unique worktrees.
 - Every PR describes tests run, limitations, changed files, and any alternative architectural decisions. Keep main runnable once the integration package is complete.
+
+## Application versions
+- VERSION is the single source of the displayed application version (MAJOR.MINOR.PATCH). Bump it for user-facing releases: patch for fixes, minor for new features, major for incompatible changes. Do not duplicate the version in the UI or change the settings schema solely to bump it. The release tag, when created, must match VERSION.

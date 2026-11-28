@@ -9,6 +9,7 @@ on:
       - lead/creative-variety-20261127
       - lead/gallery-history
       - lead/adaptive-creative-20261127
+      - lead/version-icon-20261128
 jobs:
   offline:
     runs-on: windows-2022

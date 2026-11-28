@@ -7,6 +7,16 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
+function Get-PLVersion([string]$AppRoot) {
+    $path = Join-Path $AppRoot 'VERSION'
+    if (-not [IO.File]::Exists($path)) { return 'dev' }
+    try {
+        $value = [IO.File]::ReadAllText($path).Trim()
+        if ($value -match '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { return $value }
+    } catch { }
+    return 'dev'
+}
+
 function New-PLSettings {
     [pscustomobject]@{
         schemaVersion = 1; codexPath = ''; referenceConsent = $false
@@ -214,6 +224,7 @@ function Show-PLImagePreview($Image,$Owner,[switch]$CheckOnly) {
     if ($null -eq $Image) { return }
     $viewer = New-Object Windows.Forms.Form
     $viewer.Text = 'Wallpaper preview'; $viewer.StartPosition = 'CenterParent'
+    $viewer.Icon = $Owner.Icon
     $viewer.WindowState = 'Maximized'; $viewer.KeyPreview = $true
     $viewer.BackColor = [Drawing.Color]::FromArgb(24,24,24)
     $picture = New-Object Windows.Forms.PictureBox
@@ -238,6 +249,7 @@ function Show-PLGallery([string]$Root,$Owner,[switch]$CheckOnly) {
     $records = @(Get-PLHistory $Root)
     $dialog = New-Object Windows.Forms.Form
     $dialog.Text = 'ParallelLife Gallery'; $dialog.StartPosition = 'CenterParent'
+    $dialog.Icon = $Owner.Icon
     $dialog.ClientSize = New-Object Drawing.Size(940,650)
     $dialog.MinimumSize = New-Object Drawing.Size(800,500)
     $dialog.AutoScaleMode = 'Dpi'
@@ -418,6 +430,7 @@ try { $mutexKey = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF
 finally { $sha.Dispose() }
 $mutex = New-Object Threading.Mutex($false, ('Local\ParallelLife.UI.' + $mutexKey))
 $locked = $false
+$appIcon = $null
 try {
     try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
     if (-not $locked) {
@@ -445,7 +458,15 @@ try {
     $script:plConsentError = ''
 
     $form = New-Object Windows.Forms.Form
-    $form.Text = 'ParallelLife'
+    $version = Get-PLVersion $PSScriptRoot
+    $form.Text = 'ParallelLife v' + $version
+    try {
+        $appIcon = [Drawing.Icon]::new((Join-Path $PSScriptRoot 'assets\ParallelLife.ico'))
+        $form.Icon = $appIcon
+    } catch {
+        if ($CheckUi) { throw }
+        # A missing/damaged optional icon must not stop generation.
+    }
     $form.ClientSize = New-Object Drawing.Size(780, 610)
     $form.MinimumSize = New-Object Drawing.Size(680, 520)
     $form.BackColor = [Drawing.SystemColors]::Control
@@ -812,6 +833,8 @@ try {
         if ($CheckUi) {
             $form.CreateControl()
             $form.PerformLayout()
+            if ($version -eq 'dev' -or $form.Text -ne ('ParallelLife v' + $version) -or $null -eq $appIcon -or $form.Icon.Handle -ne $appIcon.Handle) { throw 'Application version or icon missing.' }
+            Write-Output ('Application title and custom icon PASS: ' + $form.Text)
             if ($generate.Text -ne 'Generate' -or $layout.Controls.Count -ne 8) { throw 'Unexpected form structure.' }
             $timer.Stop()
             $form.Show(); [Windows.Forms.Application]::DoEvents()
@@ -841,4 +864,5 @@ try {
 } finally {
     if ($locked) { $mutex.ReleaseMutex() }
     $mutex.Dispose()
+    if ($appIcon) { $appIcon.Dispose() }
 }
