@@ -22,11 +22,15 @@ Run `python -m parallellife check-codex` on an owner's workstation to test the i
 - `desktop.py` selects native display and wallpaper operations. Windows uses the physical primary display mode and the desktop SPI API, with restoration of the previous wallpaper and style on failure. macOS uses CoreGraphics display mode and an argv-based System Events script for desktop 1. GNOME Linux uses xrandr on X11 or typed Mutter DisplayConfig D-Bus on Wayland; light/dark wallpaper settings are restored on failure. KDE and other Linux desktops fail clearly pending adapters.
 - Only the existing desktop user is affected; no lock-screen changes or admin requirement. macOS may require Automation permission. Actual OS calls and multi-display behavior still need real acceptance; CI uses mocks. The existing Windows launcher remains unchanged.
 
+## Package 4 — scheduling adapters (stacked PR)
+
+All native schedulers call the same `python -m parallellife worker` entrypoint and use the shared due check to avoid backlog. The Windows adapter uses Task Scheduler as the current interactive user and refuses to coexist with the old ParallelLife task. macOS uses a user LaunchAgent; GNOME Linux uses systemd user units bound to the graphical session. The installation helpers refuse unmanaged entries and attempt rollback on failure. Daily schedules use local clock time; other intervals have hourly due checks. These are currently adapter implementations tested with synthetic commands; the worker entrypoint and scheduler activation remain closed until the live and legacy cutover gates pass. No actual tasks are installed by tests.
+
 ## Remaining migration packages (issue #19)
 
 1. Verify native Codex capability and strict per-job read isolation on real owner-approved synthetic fixtures (issue #6), then wire the existing official runtime selection into the tested native protocol. Never weaken the sandbox to unblock the port.
 2. Verify worker parity on all three platforms, including crash/recovery and cutover.
-3. Native scheduling adapters: Windows Task Scheduler, macOS LaunchAgent, supported Linux desktop/session scheduler. Real desktop smoke tests and KDE support remain pending. No system-wide installation, no administrator requirement.
+3. Verify native desktop and scheduling operations on real sessions; KDE support remains pending. No system-wide installation, no administrator requirement.
 4. One Tkinter UI: existing preview, gallery, history metadata, settings, consent, generate/cancel and scheduling. Use the same worker on each platform.
 5. Switch entrypoints after offline and opt-in real platform acceptance. Remove legacy PowerShell implementations after parity and rollback checks; never run both schedulers at once or migrate/delete personal data automatically.
 
