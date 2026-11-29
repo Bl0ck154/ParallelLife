@@ -230,3 +230,16 @@ def configure_linux(plan: Schedule, enabled: bool, *, home: Path, runner=_run) -
         except Exception:
             raise ScheduleError("Systemd timer update failed and could not be fully restored.") from None
         raise ScheduleError("Systemd timer update failed.") from exc
+
+
+def configure(plan: Schedule, enabled: bool) -> None:
+    import platform
+    system = platform.system()
+    if system == "Windows":
+        _run(windows_args(plan, enabled))
+    elif system == "Darwin":
+        configure_mac(plan, enabled, home=Path.home(), uid=os.getuid())
+    elif system == "Linux":
+        configure_linux(plan, enabled, home=Path.home())
+    else:
+        raise ScheduleError("Unsupported operating system.")

@@ -1,0 +1,56 @@
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from uuid import uuid4
+
+from parallellife.ui_model import gallery_image, record_details, references
+
+
+class UiModelTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+
+    def test_existing_gallery_details_and_path_boundary(self):
+        ident = str(uuid4())
+        record = {"id":ident, "imageFile":ident + ".jpg", "concept":"Existing concept",
+                  "createdUtc":"2026-11-29T00:00:00Z", "width":80, "height":45,
+                  "favorite":True, "rating":"like",
+                  "generation":{"reportedImagePrompt":"Existing prompt","directorPrompt":"Existing direction",
+                                "generationSeconds":12.3}}
+        folder = self.root / "wallpapers"
+        folder.mkdir()
+        image = folder / record["imageFile"]
+        image.write_bytes(b"fixture")
+        self.assertEqual(gallery_image(self.root, record), image)
+        text = record_details(record)
+        self.assertIn("Existing prompt", text)
+        self.assertIn("not independently verified", text)
+        self.assertIn("Favorite", text)
+        self.assertIn("12.3 s", text)
+        with self.assertRaises(ValueError):
+            gallery_image(self.root, {**record, "imageFile":"../outside.jpg"})
+
+    def test_reference_list_read_only_and_worker_gate(self):
+        self.assertEqual(references(self.root), [])
+        self.assertFalse((self.root / "references").exists())
+        folder = self.root / "references"
+        folder.mkdir()
+        (folder / "test.PNG").touch()
+        (folder / "notes.txt").touch()
+        self.assertEqual(references(self.root), [folder / "test.PNG"])
+        isolated = self.root / "never-created"
+        result = subprocess.run([sys.executable, "-m", "parallellife", "worker",
+                                 "--mode", "scheduled", "--data-root", str(isolated)],
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"not activated", result.stdout)
+        self.assertFalse(isolated.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

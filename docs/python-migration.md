@@ -26,12 +26,22 @@ Run `python -m parallellife check-codex` on an owner's workstation to test the i
 
 All native schedulers call the same `python -m parallellife worker` entrypoint and use the shared due check to avoid backlog. The Windows adapter uses Task Scheduler as the current interactive user and refuses to coexist with the old ParallelLife task. macOS uses a user LaunchAgent; GNOME Linux uses systemd user units bound to the graphical session. The installation helpers refuse unmanaged entries and attempt rollback on failure. Daily schedules use local clock time; other intervals have hourly due checks. These are currently adapter implementations tested with synthetic commands; the worker entrypoint and scheduler activation remain closed until the live and legacy cutover gates pass. No actual tasks are installed by tests.
 
+## Package 5 — one Tkinter interface (stacked PR)
+
+Run from the checkout with Python 3.12+, Tkinter (on Debian/Ubuntu, the distribution's matching python3-tk package may be needed) and `python -m pip install -r requirements.txt`:
+
+```
+python -m parallellife ui
+```
+
+The preview reads the existing settings/history/gallery, displays images and generation details, exports a copy outside managed data, and checks the installed Codex login in a background thread. It never writes legacy state or launches a generation/scheduler while the engineering activation gate is closed. Generate/cancel, feedback, consent and schedule handlers use the same Python worker and platform adapters; they remain disabled before cutover. The CLI worker and actual native protocol share the same gate, which is not an environment variable or a user setting. Linux CI constructs the real Tk windows using isolated synthetic data; Windows/macOS CI verifies imports and portable tests, not actual desktop behavior.
+
 ## Remaining migration packages (issue #19)
 
 1. Verify native Codex capability and strict per-job read isolation on real owner-approved synthetic fixtures (issue #6), then wire the existing official runtime selection into the tested native protocol. Never weaken the sandbox to unblock the port.
 2. Verify worker parity on all three platforms, including crash/recovery and cutover.
 3. Verify native desktop and scheduling operations on real sessions; KDE support remains pending. No system-wide installation, no administrator requirement.
-4. One Tkinter UI: existing preview, gallery, history metadata, settings, consent, generate/cancel and scheduling. Use the same worker on each platform.
+4. Verify Tkinter UI feature parity, real platform rendering and lifecycle with activation-ready worker.
 5. Switch entrypoints after offline and opt-in real platform acceptance. Remove legacy PowerShell implementations after parity and rollback checks; never run both schedulers at once or migrate/delete personal data automatically.
 
 ## Acceptance
