@@ -1,0 +1,224 @@
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from uuid import uuid4
+
+from PIL import Image
+
+from parallellife.bridge import (Cancelled, GenerationError, Result, _native_protocol, copy_artifact,
+                                 generate, prepare, read_result, run_process, thread_id)
+from parallellife.runtime import Runtime
+from parallellife.state import fingerprint
+from parallellife.worker import atomic_json, history_at, run, worker_lock
+
+
+class WorkerTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.refs = self.root / "references"
+        self.refs.mkdir()
+        self.reference = self.refs / "sample.png"
+        Image.new("RGB", (80, 60), "red").save(self.reference)
+        self.director = self.root / "director.md"
+        self.director.write_text("Creative direction", encoding="utf-8")
+        self.settings = {"referenceConsent": True, "consentFingerprint": fingerprint([self.reference])}
+        atomic_json(self.root / "settings.json", self.settings)
+        self.calls = []
+        self.applied = []
+        self.job = str(uuid4())
+
+    def fake(self, job, refs, director, recent, size, path):
+        self.calls.append((director, recent, size, path))
+        image = job / "wallpaper.png"
+        Image.new("RGB", (80, 60), "blue").save(image)
+        return Result(image, "Fresh concept", "Synthetic prompt")
+
+    def invoke(self, **kw):
+        args = dict(director_file=self.director, generate=self.fake,
+                    display_size=lambda: (160, 90), apply_wallpaper=self.applied.append,
+                    job_id=self.job)
+        args.update(kw)
+        return run(self.root, **args)
+
+    def status(self):
+        return json.loads((self.root / "status.json").read_text())
+
+    def test_success_and_legacy_history_metadata(self):
+        self.assertEqual(self.invoke(), 0)
+        record = history_at(self.root)[0]
+        self.assertEqual((record["width"], record["height"]), (80, 45))
+        self.assertEqual(record["id"], self.job)
+        self.assertEqual(record["generation"]["reportedImagePrompt"], "Synthetic prompt")
+        self.assertIn("creativeRotation", record)
+        self.assertEqual(self.status()["state"], "succeeded")
+        self.assertEqual(self.applied[0].name, record["imageFile"])
+        self.assertFalse((self.root / "jobs" / self.job).exists())
+        self.assertEqual(self.invoke(mode="feedback", feedback_id=self.job, rating="favorite"), 0)
+        self.assertTrue(history_at(self.root)[0]["favorite"])
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.invoke(mode="feedback", feedback_id=self.job, rating="like"), 0)
+        self.assertEqual(history_at(self.root)[0]["rating"], "like")
+
+    def test_changed_consent_no_call(self):
+        Image.new("RGB", (80, 60), "green").save(self.reference)
+        self.assertEqual(self.invoke(), 1)
+        self.assertFalse(self.calls)
+        self.assertFalse(self.applied)
+        self.assertFalse(history_at(self.root))
+        self.assertEqual(self.status()["state"], "failed")
+
+    def test_cancel_before_call_and_during(self):
+        job = self.root / "jobs" / self.job
+        job.mkdir(parents=True)
+        (job / "cancel.request").touch()
+        self.assertEqual(self.invoke(), 2)
+        self.assertFalse(self.calls)
+        def cancel(*args):
+            result = self.fake(*args)
+            (args[0] / "cancel.request").touch()
+            return result
+        self.assertEqual(self.invoke(generate=cancel, job_id=str(uuid4())), 2)
+        self.assertFalse(self.applied)
+        self.assertEqual(self.status()["state"], "cancelled")
+
+    def test_no_live_bridge_until_isolation_verified(self):
+        self.assertEqual(self.invoke(generate=generate), 1)
+        self.assertIn("No photos were submitted", self.status()["message"])
+        self.assertFalse(self.applied)
+
+    def test_busy_and_disabled_schedule(self):
+        with worker_lock(self.root):
+            self.assertEqual(self.invoke(), 1)
+            self.assertEqual(self.invoke(mode="scheduled"), 0)
+        self.assertEqual(self.invoke(mode="scheduled"), 0)
+        self.assertFalse((self.root / "status.json").exists())
+        self.assertFalse(self.calls)
+
+    def test_apply_failure_preserves_previous(self):
+        self.assertEqual(self.invoke(), 0)
+        previous = history_at(self.root)[0]
+        def fail(_):
+            raise OSError("private diagnostic")
+        next_id = str(uuid4())
+        self.assertEqual(self.invoke(job_id=next_id, apply_wallpaper=fail), 1)
+        self.assertEqual(history_at(self.root), [previous])
+        self.assertEqual(self.status()["wallpaperFile"], previous["imageFile"])
+        self.assertFalse((self.root / "wallpapers" / (next_id + ".jpg")).exists())
+        self.assertNotIn("private diagnostic", self.status()["message"])
+
+    def test_outside_and_corrupt_result(self):
+        def outside(*_):
+            return Result(self.reference, "Outside", None)
+        self.assertEqual(self.invoke(generate=outside), 1)
+        def corrupt(job, *_):
+            path = job / "wallpaper.png"
+            path.write_bytes(b"not an image")
+            return Result(path, "Corrupt", None)
+        self.assertEqual(self.invoke(generate=corrupt, job_id=str(uuid4())), 1)
+        self.assertFalse(self.applied)
+
+    def test_retention_and_due(self):
+        self.settings.update(autoEnabled=True, intervalHours=6, maxHistory=1)
+        atomic_json(self.root / "settings.json", self.settings)
+        self.assertEqual(self.invoke(mode="scheduled"), 0)
+        self.assertEqual(self.invoke(mode="scheduled", job_id=str(uuid4())), 0)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.invoke(mode="feedback", feedback_id=self.job, rating="favorite"), 0)
+        self.assertEqual(self.invoke(job_id=str(uuid4())), 0)
+        self.assertEqual(len(history_at(self.root)), 2)
+        self.assertEqual(self.invoke(mode="feedback", feedback_id=self.job, rating="unfavorite"), 0)
+        self.assertEqual(len(history_at(self.root)), 1)
+        self.assertFalse((self.root / "wallpapers" / (self.job + ".jpg")).exists())
+
+
+class BridgeTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.job = self.root / "job"
+        self.job.mkdir()
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.ref = self.job / "ref.png"
+        self.ref.write_bytes(b"synthetic")
+        self.id = str(uuid4())
+        self.line = json.dumps({"type": "thread.started", "thread_id": self.id}).encode()
+
+    def test_protocol_pins_auth_and_restricts_tools(self):
+        runtime = Runtime(Path(sys.executable), self.home, "file", "codex-cli 0.163.0")
+        args, prompt = prepare(runtime, self.job, [self.ref], "Director", [], (160, 90))
+        self.assertIn('cli_auth_credentials_store="file"', args)
+        self.assertIn('default_permissions="parallel_life"', args)
+        self.assertIn("--ignore-user-config", args)
+        self.assertNotIn("danger-full-access", args)
+        self.assertIn("referenced_image_paths", prompt)
+        self.assertIn(json.dumps(str(self.ref), ensure_ascii=False), prompt)
+        self.assertEqual(thread_id(self.line), self.id)
+        with self.assertRaises(GenerationError):
+            thread_id(b'{"type":"thread.started","thread_id":"../outside"}')
+
+    def test_connected_native_protocol_with_fake_runner(self):
+        runtime = Runtime(Path(sys.executable), self.home, "file", "codex-cli 0.163.0")
+        def fake(args, prompt, job, env, timeout):
+            self.assertEqual(env["CODEX_HOME"], str(self.home))
+            self.assertIn('cli_auth_credentials_store="file"', args)
+            self.assertEqual(timeout, 600)
+            folder = self.home / "generated_images" / self.id
+            folder.mkdir(parents=True)
+            Image.new("RGB", (80, 60), "blue").save(folder / "call_1.png")
+            (job / "result.json").write_text('{"concept":"Native fixture","imagePrompt":null}')
+            return self.id
+        result = _native_protocol(runtime, self.job, [self.ref], "Director", [], (160,90), runner=fake)
+        self.assertEqual(result.concept, "Native fixture")
+        self.assertTrue(result.image.is_file())
+
+    def test_artifact_only_for_owned_thread_and_metadata(self):
+        folder = self.home / "generated_images" / self.id
+        folder.mkdir(parents=True)
+        other = self.home / "generated_images" / str(uuid4())
+        other.mkdir()
+        (other / "other.png").write_bytes(b"unrelated")
+        (folder / "call_1.png").write_bytes(b"synthetic")
+        image = copy_artifact(self.home, self.id, self.job, time.time())
+        self.assertEqual(image.read_bytes(), b"synthetic")
+        (self.job / "result.json").write_text('{"concept":"Test","imagePrompt":null}')
+        self.assertEqual(read_result(self.job, image).concept, "Test")
+        (self.job / "result.json").write_text('{"concept":"Test","imageFile":"outside"}')
+        with self.assertRaises(GenerationError):
+            read_result(self.job, image)
+        (folder / "call_2.png").write_bytes(b"duplicate")
+        with self.assertRaises(GenerationError):
+            copy_artifact(self.home, self.id, self.job, time.time())
+
+    def test_subprocess_unicode_and_output_drain(self):
+        script = ("import sys; data=sys.stdin.read(); assert data == 'hello \\u0416'; "
+                  "print(" + repr(self.line.decode()) + ", flush=True); "
+                  "print('x'*2000000); print('y'*2000000,file=sys.stderr)")
+        self.assertEqual(run_process([sys.executable, "-c", script], "hello Ж", self.job,
+                                     {**os.environ, "PYTHONIOENCODING":"utf-8"}, 10), self.id)
+
+    def test_timeout_and_cancel(self):
+        args = [sys.executable, "-c", "import time; time.sleep(20)"]
+        start = time.monotonic()
+        with self.assertRaisesRegex(GenerationError, "timed out"):
+            run_process(args, "", self.job, dict(os.environ), 1)
+        self.assertLess(time.monotonic() - start, 8)
+        timer = threading.Timer(.2, lambda: (self.job / "cancel.request").touch())
+        timer.start()
+        try:
+            with self.assertRaises(Cancelled):
+                run_process(args, "", self.job, dict(os.environ), 10)
+        finally:
+            timer.join()
+
+
+if __name__ == "__main__":
+    unittest.main()
