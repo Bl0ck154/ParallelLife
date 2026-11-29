@@ -1,0 +1,177 @@
+"""Resolve a locally installed, already signed-in Codex CLI without handling credentials."""
+from __future__ import annotations
+
+import os
+import platform
+import re
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Mapping
+
+MIN_VERSION = (0, 163, 0)
+STORES = ("auto", "file", "keyring")
+BLOCKED_ENV = {
+    "OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "OPENAI_API_BASE",
+    "CODEX_ACCESS_TOKEN", "OPENAI_IDENTITY_TOKEN_FILE", "CODEX_IDENTITY_TOKEN_FILE",
+}
+
+
+class RuntimeError(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class Runtime:
+    executable: Path
+    codex_home: Path
+    store: str
+    version: str
+
+    def environment(self, environ: Mapping[str, str] | None = None) -> dict[str, str]:
+        source = os.environ if environ is None else environ
+        return {**{k: v for k, v in source.items() if k.upper() not in BLOCKED_ENV},
+                "CODEX_HOME": str(self.codex_home)}
+
+    @property
+    def auth_args(self) -> tuple[str, str]:
+        return ("-c", f'cli_auth_credentials_store="{self.store}"')
+
+
+def codex_home(environ: Mapping[str, str], home: Path, system: str) -> Path:
+    value = environ.get("CODEX_HOME")
+    if not value and system == "Windows" and os.name == "nt":
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+                value, kind = winreg.QueryValueEx(key, "CODEX_HOME")
+                if kind == winreg.REG_EXPAND_SZ:
+                    value = winreg.ExpandEnvironmentStrings(value)
+        except FileNotFoundError:
+            pass
+    path = Path(value).expanduser() if value else home / ".codex"
+    if not path.is_absolute():
+        raise RuntimeError("invalid_home", "CODEX_HOME must be an absolute path.")
+    return path
+
+
+def candidates(explicit: str = "", *, environ: Mapping[str, str] | None = None,
+               home: Path | None = None, system: str | None = None) -> list[Path]:
+    env = os.environ if environ is None else environ
+    home = Path.home() if home is None else home
+    system = platform.system() if system is None else system
+    windows = system == "Windows"
+    name = "codex.exe" if windows else "codex"
+    if explicit:
+        path = Path(explicit).expanduser()
+        if not path.is_absolute() or path.name.lower() != name or not path.is_file():
+            raise RuntimeError("not_found", f"Select an installed absolute {name} executable.")
+        return [path]
+
+    paths: list[Path] = []
+    if windows:
+        local = Path(env.get("LOCALAPPDATA") or home / "AppData" / "Local")
+        cache = local / "OpenAI" / "Codex" / "bin"
+        paths.append(cache / name)
+        try:
+            children = sorted((p for p in cache.iterdir() if p.is_dir() and not p.name.startswith(".")),
+                              key=lambda p: p.stat().st_mtime, reverse=True)
+            paths.extend(p / name for p in children)
+        except OSError:
+            pass
+        paths.append(local / "Programs" / "OpenAI" / "Codex" / "bin" / name)
+        paths.append(local / "Microsoft" / "WinGet" / "Links" / name)
+        npm = Path(env.get("APPDATA") or home / "AppData" / "Roaming") / "npm"
+        arch = (env.get("PROCESSOR_ARCHITEW6432") or env.get("PROCESSOR_ARCHITECTURE", "")).upper()
+        suffix = "arm64" if arch == "ARM64" else "x64"
+        target = "aarch64-pc-windows-msvc" if suffix == "arm64" else "x86_64-pc-windows-msvc"
+        package = f"codex-win32-{suffix}"
+        for base in (npm / "node_modules" / "@openai" / package,
+                     npm / "node_modules" / "@openai" / "codex" / "node_modules" / "@openai" / package,
+                     npm / "node_modules" / "@openai" / "codex"):
+            paths.append(base / "vendor" / target / "bin" / name)
+    elif system == "Darwin":
+        paths.extend(p / "Codex.app" / "Contents" / "Resources" / name
+                     for p in (Path("/Applications"), home / "Applications"))
+    # Standard CLI installations work without the desktop app.
+    for directory in env.get("PATH", "").split(os.pathsep):
+        if directory and Path(directory).is_absolute():
+            paths.append(Path(directory) / name)
+    paths.extend((home / ".local" / "bin" / name, home / ".codex" / "bin" / name))
+    if not windows:
+        paths.extend(Path(p) / name for p in ("/usr/local/bin", "/opt/homebrew/bin", "/usr/bin"))
+    result: list[Path] = []
+    seen: set[str] = set()
+    for path in paths:
+        try:
+            key = os.path.normcase(str(path.resolve(strict=True)))
+            if key not in seen and path.is_file() and (windows or os.access(path, os.X_OK)):
+                result.append(path)
+                seen.add(key)
+        except OSError:
+            continue
+    return result
+
+
+@dataclass(frozen=True)
+class Probe:
+    code: int
+    output: str
+
+
+def _probe(executable: Path, args: tuple[str, ...], env: dict[str, str], cwd: Path) -> Probe:
+    try:
+        result = subprocess.run([str(executable), *args], cwd=cwd, env=env,
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
+                                check=False, text=True, encoding="utf-8", errors="replace",
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.TimeoutExpired):
+        raise RuntimeError("probe_failed", "Codex local status check failed.") from None
+    # Return only recognized status strings; never expose raw diagnostics.
+    output = (result.stdout + "\n" + result.stderr).strip()
+    if args == ("--version",):
+        safe = output if re.fullmatch(r"codex-cli \d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", output) else ""
+    else:
+        matches = [line.strip() for line in output.splitlines()
+                   if line.strip() in {"Logged in using ChatGPT", "Not logged in"}]
+        safe = matches[0] if len(matches) == 1 else ""
+        if not matches and any(line.startswith("Logged in using ") for line in output.splitlines()):
+            safe = "Other login"
+    return Probe(result.returncode, safe)
+
+
+def select_runtime(*, cwd: Path, explicit: str = "", environ: Mapping[str, str] | None = None,
+                   home: Path | None = None, system: str | None = None,
+                   probe: Callable = _probe) -> Runtime:
+    env = os.environ if environ is None else environ
+    home = Path.home() if home is None else home
+    system = platform.system() if system is None else system
+    root = codex_home(env, home, system)
+    last = RuntimeError("not_found", "Install the official Codex CLI or select its executable.")
+    for executable in candidates(explicit, environ=env, home=home, system=system):
+        base = Runtime(executable, root, "auto", "")
+        clean = base.environment(env)
+        try:
+            version = probe(executable, ("--version",), clean, cwd)
+            match = re.fullmatch(r"codex-cli (\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?", version.output)
+            if (version.code or not match or tuple(map(int, match.groups()[:3])) < MIN_VERSION
+                    or (tuple(map(int, match.groups()[:3])) == MIN_VERSION and match[4])):
+                last = RuntimeError("unsupported", "Use a compatible Codex CLI (0.163.0 or newer).")
+                continue
+            for store in STORES:
+                runtime = Runtime(executable, root, store, version.output)
+                status = probe(executable, (*runtime.auth_args, "login", "status"), clean, cwd)
+                if status.code == 0 and status.output == "Logged in using ChatGPT":
+                    return runtime
+                if status.output == "Other login":
+                    raise RuntimeError("other_login", "The selected Codex login is not ChatGPT; no API fallback.")
+                if status.output != "Not logged in":
+                    raise RuntimeError("probe_failed", "Codex could not verify its existing login.")
+            last = RuntimeError("login_missing", "No existing ChatGPT login found in this Codex runtime.")
+        except RuntimeError as exc:
+            if exc.code == "other_login":
+                raise
+            last = exc
+    raise last
