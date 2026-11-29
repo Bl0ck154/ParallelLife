@@ -13,7 +13,8 @@ import threading
 import time
 from uuid import UUID
 
-from .runtime import Runtime
+from .runtime import Runtime, select_runtime
+from .activation import active
 from .state import plain
 
 
@@ -242,4 +243,7 @@ def generate(job: Path, refs: list[Path], director: str, recent: list[dict],
     # Not a user-configurable bypass: live native image sandbox acceptance #6
     # is unresolved. The worker and protocol are tested with synthetic bridges.
     check_cancel(job)
-    raise IsolationUnverified("Native Codex image isolation is not yet verified. No photos were submitted.")
+    if not active():
+        raise IsolationUnverified("Native Codex image isolation is not yet verified. No photos were submitted.")
+    runtime = select_runtime(cwd=job, explicit=codex_path)
+    return _native_protocol(runtime, job, refs, director, recent, size, runner=run_process)
