@@ -46,3 +46,7 @@ Official references:
 The earlier unconditional bridge gate is replaced by local preflight and narrow invocation. Real Windows acceptance is not established by offline tests.
 
 The final structured response contains only the creative concept. The application locates the image using the machine-generated thread ID, not a filename proposed by the model. The exact staged reference paths are provided to the native image tool. The supported direct Sign in with ChatGPT API does not currently expose image generation (https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations); use the installed CLI rather than reimplementing its authentication.
+
+## Desktop sign-in discovery (2026-11-29)
+
+Auto-detection prefers a running native Desktop runtime under the per-user OpenAI/Codex/bin installation cache, then the newest cached runtime and finally the existing standalone CLI discovery. Explicit executable selection still wins. The official login status command checks auto, file and keyring stores in order only while the result is Not logged in. Generation pins the successful store, with the same explicitly resolved CODEX_HOME (process, then persisted Windows user setting, then default profile). A known non-ChatGPT login or probe failure stops; no credential files are read, no login is initiated, and no credentials are copied. The Desktop account may be in-memory only or use a different home; a real Windows acceptance check is still required.

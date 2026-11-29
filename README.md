@@ -23,11 +23,11 @@ Requirements: Windows 10 or 11, Windows PowerShell 5.1 (included in Windows), an
    .\Start.cmd
    ```
 2. If using the ZIP, extract it and double-click `Start.cmd`.
-3. Check that the app reports **Codex found**. If it does not, use **Choose Codex** to select the installed native `codex.exe`.
+3. Check that the app reports **Codex found**. Auto-detection prefers the running Codex Desktop runtime or its per-user installation cache, then the standalone CLI. **Use PATH** resets a manually selected executable to auto-detection. **Choose Codex** still overrides this selection.
 4. Open **References** and add 1 to 5 JPG, JPEG or PNG files. Click **Allow references** to permit sending those photos to the generation service.
 5. Click **Generate**. Test with nonpersonal images first. Enable the schedule only after a successful manual generation.
 
-No compilation is needed. If Codex is not signed in, run `codex login` in a terminal. Some installations may also require the official Windows sandbox setup. The status area reports common generation failures.
+No compilation is needed. Existing ChatGPT sign-in is checked by the selected official executable, without reading credentials. If Desktop is signed in but ParallelLife is not, reset a manually selected path to auto-detection and check that both use the same `CODEX_HOME`. In-memory-only sessions cannot be reused by an independent CLI process. Only if no existing persistent login is available, sign in through the selected official Codex executable. Some installations may also require the official Windows sandbox setup. The status area reports common generation failures.
 
 ## Automatic generation
 

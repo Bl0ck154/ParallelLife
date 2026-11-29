@@ -42,11 +42,35 @@ function Find-ParallelCodexInDirectory {
         if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
     }
 }
+# Desktop installs a native runtime in a versioned per-user bin cache.
+# Prefer the running desktop runtime, then the current cache, before PATH.
+# Inspect executable paths only; never inspect process environments or auth files.
+function Find-ParallelDesktopCodex {
+    param([string]$Root = (Join-Path $env:LOCALAPPDATA 'OpenAI\Codex\bin'),
+          [string[]]$RunningPaths = @(Get-Process -Name codex -ErrorAction SilentlyContinue | ForEach-Object { $_.Path }))
+    if (-not (Test-Path -LiteralPath $Root -PathType Container)) { return }
+    $prefix = [IO.Path]::GetFullPath($Root).TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar
+    foreach ($candidate in $RunningPaths) {
+        if ($candidate -and $candidate.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -and
+            [IO.Path]::GetFileName($candidate) -ieq 'codex.exe' -and
+            (Test-Path -LiteralPath $candidate -PathType Leaf)) { return $candidate }
+    }
+    $direct = Join-Path $Root 'codex.exe'
+    if (Test-Path -LiteralPath $direct -PathType Leaf) { return $direct }
+    foreach ($dir in @(Get-ChildItem -LiteralPath $Root -Directory -ErrorAction SilentlyContinue |
+                      Sort-Object LastWriteTimeUtc -Descending)) {
+        $candidate = Join-Path $dir.FullName 'codex.exe'
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+}
+
 function Get-ParallelCodexExecutable {
     param([AllowEmptyString()][string]$CodexPath)
     if ([string]::IsNullOrWhiteSpace($CodexPath)) {
+        $desktop = Find-ParallelDesktopCodex
         $cmd = Get-Command codex.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($cmd) { $CodexPath = $cmd.Source }
+        if ($desktop) { $CodexPath = $desktop }
+        elseif ($cmd) { $CodexPath = $cmd.Source }
         else {
             $shim = Get-Command codex.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
             $directories = @()
@@ -103,6 +127,7 @@ function Invoke-ParallelCodexProbe {
         $si.RedirectStandardOutput = $true
         $si.RedirectStandardError = $true
         Clear-ParallelCodexApiEnvironment $si
+        $si.EnvironmentVariables['CODEX_HOME'] = Get-ParallelCodexHome
         if (-not $process.Start()) { throw 'Could not start Codex.' }
         $out = $process.StandardOutput.ReadToEndAsync()
         $err = $process.StandardError.ReadToEndAsync()
@@ -111,9 +136,14 @@ function Invoke-ParallelCodexProbe {
             throw 'Codex local probe timed out.'
         }
         if (-not $out.Wait(1000) -or -not $err.Wait(1000)) { throw 'Codex probe output did not close.' }
-        if ($process.ExitCode -ne 0) { throw 'Codex local probe failed.' }
-        # The CLI returns only version/login status. Do not log or persist the output.
-        ($out.Result + [Environment]::NewLine + $err.Result).Trim()
+        # Some CLI builds report a missing login with a nonzero exit.
+        # Recognize only the exact status; do not emit any other probe output.
+        $status = ($out.Result + [Environment]::NewLine + $err.Result).Trim()
+        if ($process.ExitCode -ne 0 -and -not
+            ($Arguments -contains 'login' -and $status -match '(?m)^Not logged in\s*$')) {
+            throw 'Codex local probe failed.'
+        }
+        $status
     } finally { $process.Dispose() }
 }
 
@@ -121,21 +151,38 @@ function Assert-ParallelCodexCapability {
     param([string]$Executable,[string]$JobDir)
     try {
         $version = Invoke-ParallelCodexProbe $Executable @('--version') $JobDir
-        if ($version -notmatch '^codex-cli (\d+\.\d+\.\d+)$' -or
-            [version]$Matches[1] -lt [version]'0.163.0') { throw 'Unsupported CLI version.' }
+        if ($version -notmatch '^codex-cli (\d+\.\d+\.\d+)(?<suffix>-[0-9A-Za-z.-]+)?$' -or
+            [version]$Matches[1] -lt [version]'0.163.0' -or
+            ($Matches['suffix'] -and [version]$Matches[1] -eq [version]'0.163.0')) { throw 'Unsupported CLI version.' }
     } catch {
         throw (New-ParallelCodexError 'CodexCapabilityUnverified' 'Use official Codex CLI 0.163.0 or newer. Could not verify its version.')
     }
-    try {
-        $status = Invoke-ParallelCodexProbe $Executable @('-c','cli_auth_credentials_store="auto"','login','status') $JobDir
-        if ($status -notmatch '(?m)^Logged in using ChatGPT\s*$') { throw 'ChatGPT login required.' }
-    } catch {
-        throw (New-ParallelCodexError 'CodexLoginRequired' 'Sign in to Codex with ChatGPT using codex login. API-key fallback is disabled.')
+    # The generation command deliberately ignores user config. Select a supported
+    # persistent store through the official status command, then pin that exact
+    # store for generation. Never read or migrate credentials ourselves.
+    foreach ($store in @('auto','file','keyring')) {
+        try {
+            $status = Invoke-ParallelCodexProbe $Executable @('-c',('cli_auth_credentials_store="' + $store + '"'),'login','status') $JobDir
+        } catch {
+            throw (New-ParallelCodexError 'CodexAuthProbeFailed' 'Codex could not check its existing sign-in. Check the selected executable and CODEX_HOME.')
+        }
+        if ($status -match '(?m)^Logged in using ChatGPT\s*$') { return $store }
+        if ($status -match '(?m)^Logged in using ') {
+            throw (New-ParallelCodexError 'CodexLoginRequired' 'The selected Codex login is not a ChatGPT session. API-key fallback is disabled.')
+        }
+        if ($status -notmatch '(?m)^Not logged in\s*$') {
+            throw (New-ParallelCodexError 'CodexAuthProbeFailed' 'Codex returned an unrecognized login status. Check the selected executable and CODEX_HOME.')
+        }
     }
+    throw (New-ParallelCodexError 'CodexLoginRequired' 'No existing ChatGPT login was found by this Codex executable. Check the Desktop runtime and CODEX_HOME, or sign in with the official Codex login command.')
 }
 
 function Get-ParallelCodexHome {
-    $homePath = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
+    $homePath = $env:CODEX_HOME
+    if (-not $homePath -and [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        $homePath = [Environment]::GetEnvironmentVariable('CODEX_HOME','User')
+    }
+    if (-not $homePath) { $homePath = Join-Path $env:USERPROFILE '.codex' }
     Get-ParallelCodexLocalPath $homePath
 }
 
@@ -214,6 +261,7 @@ function Invoke-ParallelCodexProcess {
         $si.RedirectStandardOutput = $true
         $si.RedirectStandardError = $true
         Clear-ParallelCodexApiEnvironment $si
+        $si.EnvironmentVariables['CODEX_HOME'] = Get-ParallelCodexHome
         $clock = [Diagnostics.Stopwatch]::StartNew()
         if (-not $process.Start()) { throw 'Could not start Codex CLI.' }
         $started = $true
@@ -269,7 +317,7 @@ function Invoke-ParallelCodexRunner {
     param([string]$JobDir, [string]$Prompt, [string[]]$References,
           [string]$CodexPath, [int]$TimeoutSeconds)
     $exe = Get-ParallelCodexExecutable $CodexPath
-    Assert-ParallelCodexCapability $exe $JobDir
+    $authStore = Assert-ParallelCodexCapability $exe $JobDir
     $codexHome = Get-ParallelCodexHome
     # Use an explicit read-only permission profile, not the broad read-only preset.
     # Native Codex saves its own artifacts; the agent does not copy files.
@@ -278,7 +326,7 @@ function Invoke-ParallelCodexRunner {
     $cliArgs = @('exec','--ignore-user-config','--ignore-rules','--strict-config',
         '-c','approval_policy="never"','-c','web_search="disabled"',
         '-c','forced_login_method="chatgpt"','-c','model_provider="openai"',
-        '-c','cli_auth_credentials_store="auto"',
+        '-c',('cli_auth_credentials_store="' + $authStore + '"'),
         '-c','windows.sandbox="elevated"',
         '--disable','shell_tool','--disable','unified_exec',
         '--disable','apps','--disable','hooks','--disable','request_permissions_tool','--enable','image_generation',
