@@ -1,6 +1,11 @@
 name: Python portable core (offline)
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - "parallellife/**"
+      - "tests/python/**"
+      - ".github/workflows/python-offline.yml"
 jobs:
   portable:
     strategy:
