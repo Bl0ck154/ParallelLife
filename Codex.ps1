@@ -42,61 +42,82 @@ function Find-ParallelCodexInDirectory {
         if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
     }
 }
-# Desktop installs a native runtime in a versioned per-user bin cache.
-# Prefer the running desktop runtime, then the current cache, before PATH.
-# Inspect executable paths only; never inspect process environments or auth files.
+# Enumerate installed runtimes without requiring a running desktop process.
 function Find-ParallelDesktopCodex {
-    param([string]$Root = (Join-Path $env:LOCALAPPDATA 'OpenAI\Codex\bin'),
-          [string[]]$RunningPaths = @(Get-Process -Name codex -ErrorAction SilentlyContinue | ForEach-Object { $_.Path }))
+    param([string]$Root = (Join-Path $env:LOCALAPPDATA 'OpenAI\Codex\bin'))
     if (-not (Test-Path -LiteralPath $Root -PathType Container)) { return }
-    $prefix = [IO.Path]::GetFullPath($Root).TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar
-    foreach ($candidate in $RunningPaths) {
-        if ($candidate -and $candidate.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -and
-            [IO.Path]::GetFileName($candidate) -ieq 'codex.exe' -and
-            (Test-Path -LiteralPath $candidate -PathType Leaf)) { return $candidate }
-    }
     $direct = Join-Path $Root 'codex.exe'
-    if (Test-Path -LiteralPath $direct -PathType Leaf) { return $direct }
+    if (Test-Path -LiteralPath $direct -PathType Leaf) { $direct }
     foreach ($dir in @(Get-ChildItem -LiteralPath $Root -Directory -ErrorAction SilentlyContinue |
                       Sort-Object LastWriteTimeUtc -Descending)) {
         $candidate = Join-Path $dir.FullName 'codex.exe'
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $candidate }
+    }
+}
+
+function Get-ParallelCodexCandidates {
+    param([AllowEmptyString()][string]$CodexPath)
+    if (-not [string]::IsNullOrWhiteSpace($CodexPath)) {
+        $path = Get-ParallelCodexLocalPath $CodexPath
+        if ([IO.Path]::GetFileName($path) -ine 'codex.exe' -or
+            -not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw (New-ParallelCodexError 'CodexNotFound' 'CodexPath must point to the official native codex.exe, not a script or command shim.')
+        }
+        return $path
+    }
+    $paths = @(Find-ParallelDesktopCodex)
+    $paths += @(Get-Command codex.exe -CommandType Application -All -ErrorAction SilentlyContinue |
+                ForEach-Object { $_.Source })
+    $directories = @(Get-Command codex.cmd -CommandType Application -All -ErrorAction SilentlyContinue |
+                    ForEach-Object { Split-Path -Parent $_.Source })
+    # Explorer and Task Scheduler can inherit a PATH from before installation.
+    $directories += @(
+        (Join-Path $env:APPDATA 'npm'),
+        (Join-Path $env:USERPROFILE '.local\bin'),
+        (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'),
+        (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps')
+    )
+    foreach ($dir in $directories) { $paths += @(Find-ParallelCodexInDirectory $dir) }
+    $seen = @{}
+    foreach ($candidate in $paths) {
+        try {
+            $path = Get-ParallelCodexLocalPath $candidate
+            if ($seen.ContainsKey($path) -or [IO.Path]::GetFileName($path) -ine 'codex.exe' -or
+                -not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+            $seen[$path] = $true
+            $path
+        } catch { continue }
     }
 }
 
 function Get-ParallelCodexExecutable {
     param([AllowEmptyString()][string]$CodexPath)
-    if ([string]::IsNullOrWhiteSpace($CodexPath)) {
-        $desktop = Find-ParallelDesktopCodex
-        $cmd = Get-Command codex.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($desktop) { $CodexPath = $desktop }
-        elseif ($cmd) { $CodexPath = $cmd.Source }
-        else {
-            $shim = Get-Command codex.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-            $directories = @()
-            if ($shim) { $directories += Split-Path -Parent $shim.Source }
-            # Explorer and Task Scheduler can inherit a PATH from before installation.
-            $directories += @(
-                (Join-Path $env:APPDATA 'npm'),
-                (Join-Path $env:USERPROFILE '.local\bin'),
-                (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'),
-                (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps')
-            )
-            foreach ($dir in $directories) {
-                $candidate = Find-ParallelCodexInDirectory $dir
-                if ($candidate) { $CodexPath = $candidate; break }
-            }
-        }
-    }
-    if ([string]::IsNullOrWhiteSpace($CodexPath)) {
-        throw (New-ParallelCodexError 'CodexNotFound' 'Codex CLI not found. Install/sign in to the official CLI or select codex.exe.')
-    }
-    $path = Get-ParallelCodexLocalPath $CodexPath
-    if ([IO.Path]::GetFileName($path) -ine 'codex.exe' -or
-        -not (Test-Path -LiteralPath $path -PathType Leaf)) {
-        throw (New-ParallelCodexError 'CodexNotFound' 'CodexPath must point to the official native codex.exe, not a script or command shim.')
+    $path = Get-ParallelCodexCandidates $CodexPath | Select-Object -First 1
+    if (-not $path) {
+        throw (New-ParallelCodexError 'CodexNotFound' 'Codex CLI not found. Install the official CLI or select codex.exe.')
     }
     $path
+}
+
+function Select-ParallelCodexRuntime {
+    param([string[]]$Candidates,[string]$JobDir)
+    if (-not $Candidates.Count) {
+        throw (New-ParallelCodexError 'CodexNotFound' 'Codex CLI not found. Install the official CLI or select codex.exe.')
+    }
+    $lastError = $null
+    foreach ($exe in $Candidates) {
+        try {
+            $store = Assert-ParallelCodexCapability $exe $JobDir
+            return [pscustomobject]@{ Executable = $exe; AuthStore = $store }
+        } catch {
+            $lastError = $_
+            # A positively identified non-ChatGPT login is not permission to
+            # silently switch accounts. Unavailable runtimes may be skipped.
+            $code = $_.Exception.Data['ParallelLifeCode']
+            if ($code -notin @('CodexCapabilityUnverified','CodexAuthProbeFailed','CodexLoginMissing')) { throw }
+        }
+    }
+    throw $lastError
 }
 
 function New-ParallelCodexError {
@@ -174,7 +195,7 @@ function Assert-ParallelCodexCapability {
             throw (New-ParallelCodexError 'CodexAuthProbeFailed' 'Codex returned an unrecognized login status. Check the selected executable and CODEX_HOME.')
         }
     }
-    throw (New-ParallelCodexError 'CodexLoginRequired' 'No existing ChatGPT login was found by this Codex executable. Check the Desktop runtime and CODEX_HOME, or sign in with the official Codex login command.')
+    throw (New-ParallelCodexError 'CodexLoginMissing' 'No existing ChatGPT login was found by this Codex executable. Check the Desktop runtime and CODEX_HOME, or sign in with the official Codex login command.')
 }
 
 function Get-ParallelCodexHome {
@@ -316,8 +337,9 @@ function Invoke-ParallelCodexProcess {
 function Invoke-ParallelCodexRunner {
     param([string]$JobDir, [string]$Prompt, [string[]]$References,
           [string]$CodexPath, [int]$TimeoutSeconds)
-    $exe = Get-ParallelCodexExecutable $CodexPath
-    $authStore = Assert-ParallelCodexCapability $exe $JobDir
+    $runtime = Select-ParallelCodexRuntime -Candidates @(Get-ParallelCodexCandidates $CodexPath) -JobDir $JobDir
+    $exe = $runtime.Executable
+    $authStore = $runtime.AuthStore
     $codexHome = Get-ParallelCodexHome
     # Use an explicit read-only permission profile, not the broad read-only preset.
     # Native Codex saves its own artifacts; the agent does not copy files.

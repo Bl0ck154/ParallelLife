@@ -23,7 +23,7 @@ Requirements: Windows 10 or 11, Windows PowerShell 5.1 (included in Windows), an
    .\Start.cmd
    ```
 2. If using the ZIP, extract it and double-click `Start.cmd`.
-3. Check that the app reports **Codex found**. Auto-detection prefers the running Codex Desktop runtime or its per-user installation cache, then the standalone CLI. **Use PATH** resets a manually selected executable to auto-detection. **Choose Codex** still overrides this selection.
+3. Check that the app reports **Codex found**. Auto-detection finds installed Codex Desktop runtimes in their per-user installation cache and standalone CLI candidates. Desktop does not need to be running. Generation selects a compatible candidate with existing ChatGPT sign-in; an explicit selection is never silently replaced. **Use PATH** resets a manually selected executable to auto-detection. **Choose Codex** still overrides this selection.
 4. Open **References** and add 1 to 5 JPG, JPEG or PNG files. Click **Allow references** to permit sending those photos to the generation service.
 5. Click **Generate**. Test with nonpersonal images first. Enable the schedule only after a successful manual generation.
 

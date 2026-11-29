@@ -79,15 +79,18 @@ try {
     [IO.File]::WriteAllBytes($newExe,[byte[]](0))
     [IO.Directory]::SetLastWriteTimeUtc($oldBin,[DateTime]::UtcNow.AddDays(-1))
     [IO.Directory]::SetLastWriteTimeUtc($newBin,[DateTime]::UtcNow)
-    Assert-A ((Find-ParallelDesktopCodex -Root $desktopRoot -RunningPaths @($fakeExe,$oldExe)) -eq $oldExe) 'running Desktop runtime preferred; unrelated process ignored'
-    Assert-A ((Find-ParallelDesktopCodex -Root $desktopRoot -RunningPaths @()) -eq $newExe) 'latest Desktop runtime discovered'
+    $desktopCandidates = @(Find-ParallelDesktopCodex -Root $desktopRoot)
+    Assert-A ($desktopCandidates.Count -eq 2 -and $desktopCandidates[0] -eq $newExe -and $desktopCandidates[1] -eq $oldExe) 'installed Desktop runtimes discovered without a running process'
     Assert-A ((Get-ParallelCodexExecutable $fakeExe) -eq $fakeExe) 'explicit selection wins'
     $script:probeStore = 'file'
     $script:probeVersion = 'codex-cli 0.167.0-alpha.3.2'
     $script:probeCalls = @()
     function Invoke-ParallelCodexProbe {
         param($Executable,$Arguments,$JobDir)
-        if ($Arguments -contains '--version') { return $script:probeVersion }
+        if ($Arguments -contains '--version') {
+            if ($Executable -eq $oldExe) { return 'codex-cli 0.100.0' }
+            return $script:probeVersion
+        }
         $store = ($Arguments[1] -split '"')[1]
         $script:probeCalls += $store
         if ($script:probeStore -eq 'error') { throw 'Synthetic failure' }
@@ -112,6 +115,8 @@ try {
     $script:probeVersion = 'codex-cli 0.163.0-alpha.1'
     Assert-AThrows { Assert-ParallelCodexCapability $fakeExe $p.JobDir } 'verify its version'
     $script:probeVersion = 'codex-cli 0.167.0-alpha.3.2'
+    $selected = Select-ParallelCodexRuntime -Candidates @($oldExe,$newExe) -JobDir $p.JobDir
+    Assert-A ($selected.Executable -eq $newExe -and $selected.AuthStore -eq 'file') 'skip unsupported installed runtime and use compatible signed-in runtime'
     function Get-ParallelCodexHome { $base }
     Assert-A ((Get-ParallelCodexThreadId '{"type":"thread.started","thread_id":"12345678-1234-1234-1234-123456789abc"}') -eq '12345678-1234-1234-1234-123456789abc') 'trusted thread event'
     Assert-AThrows { Get-ParallelCodexThreadId '{"type":"thread.started","thread_id":"../outside"}' } 'Invalid Codex thread'
