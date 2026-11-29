@@ -11,10 +11,16 @@ The owner selected a portable architecture. Replace the Windows-only PowerShell/
 
 Run `python -m parallellife check-codex` on an owner's workstation to test the installed runtime and persistent sign-in, optionally with `--codex-path /absolute/path/to/codex`. This does not generate an image or change the sign-in. It prints only recognized status and local executable/home paths. No credentials are read by ParallelLife. A Desktop-only in-memory sign-in may not be accessible to an independent CLI.
 
+## Package 2 — shared worker and native protocol (stacked PR)
+
+- `bridge.py` prepares restricted candidate CLI arguments and structured output, drains owned subprocess streams, handles timeout/cancellation, validates thread identity and retrieves exactly one fresh native image from that thread. The protocol is exercised with a fake runner only. The public live generation entrypoint is deliberately closed pending #6; no setting or environment bypass.
+- `worker.py` stages and decodes the consented references, verifies the fingerprint of the actual staged bytes, locks manual/scheduled/feedback jobs, retains old schema and metadata, crops without enlargement via Pillow, atomically writes state, keeps favorites and preserves the previous wallpaper/history on failures before application. Wallpaper and display are injected adapters.
+- `requirements.txt` adds Pillow. No changes to the existing Windows launcher. Do not start the Python worker against the same data root concurrently with legacy PowerShell; their lock mechanisms differ. Cutover must disable the old scheduler first.
+
 ## Remaining migration packages (issue #19)
 
-1. Complete the shared Codex generation worker: safe staged inputs, immutable consent snapshot, native image capability and strict per-job read isolation, cancellation and timeout, validated image artifact, sanitized errors. Resolve issue #6 before claiming personal image generation works securely. Never weaken the sandbox to unblock the port.
-2. Port worker state machine: single per-user lock, atomic settings/history/status, validation, Pillow crop/encode, feedback, archive retention, cancellation, automatic due check. Preserve v1 data and creative metadata; use old fixtures and test parity.
+1. Verify native Codex capability and strict per-job read isolation on real owner-approved synthetic fixtures (issue #6), then wire the existing official runtime selection into the tested native protocol. Never weaken the sandbox to unblock the port.
+2. Verify worker parity on all three platforms, including crash/recovery and cutover.
 3. System adapters only: native wallpaper setting and primary monitor size; Windows Task Scheduler, macOS LaunchAgent, supported Linux desktop/session scheduler. Linux initially target GNOME and KDE only after smoke verification; unsupported environments fail clearly. No system-wide installation, no administrator requirement.
 4. One Tkinter UI: existing preview, gallery, history metadata, settings, consent, generate/cancel and scheduling. Use the same worker on each platform.
 5. Switch entrypoints after offline and opt-in real platform acceptance. Remove legacy PowerShell implementations after parity and rollback checks; never run both schedulers at once or migrate/delete personal data automatically.
