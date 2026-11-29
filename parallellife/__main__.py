@@ -14,6 +14,11 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("check-codex", help="Check existing Codex sign-in without generation")
     check.add_argument("--codex-path", default="")
+    doctor = commands.add_parser("doctor", help="Diagnose installed Codex and CLI flags without generation")
+    doctor.add_argument("--codex-path", default="")
+    smoke = commands.add_parser("smoke-codex", help="Owner-only synthetic online generation diagnostic")
+    smoke.add_argument("--codex-path", default="")
+    smoke.add_argument("--confirm-quota", action="store_true", help="Consent to one synthetic online image attempt")
     worker = commands.add_parser("worker", help="Shared worker (activation pending)")
     worker.add_argument("--mode", choices=["manual", "scheduled", "feedback"], default="manual")
     worker.add_argument("--data-root", type=Path, required=True)
@@ -25,6 +30,12 @@ def main() -> int:
     ui.add_argument("--check-ui", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     checkout = Path(__file__).resolve().parent.parent
+    if args.command in ("doctor", "smoke-codex"):
+        from .doctor import diagnose, synthetic_image
+        result = (diagnose(args.codex_path) if args.command == "doctor" else
+                  synthetic_image(args.codex_path, confirmed=args.confirm_quota))
+        print(json.dumps(result, indent=2))
+        return 0 if result["ok"] else 1
     if args.command == "ui":
         try:
             from .ui import launch

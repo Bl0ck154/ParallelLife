@@ -41,9 +41,32 @@ class CoreTest(unittest.TestCase):
         standalone = local / "Programs" / "OpenAI" / "Codex" / "bin" / "codex.exe"
         for path in (desktop, standalone):
             self.touch(path)
-        result = candidates(environ=self.env, home=self.home, system="Windows")
+        with patch("parallellife.runtime._windows_appx_roots", return_value=[]):
+            result = candidates(environ=self.env, home=self.home, system="Windows")
         self.assertEqual(result[:2], [desktop, standalone])
         self.assertEqual(candidates(str(standalone), environ=self.env, home=self.home, system="Windows"), [standalone])
+
+    def test_registered_appx_and_desktop_runtime_hint(self):
+        package = self.root / "WindowsApps" / "OpenAI.Codex_fixture"
+        bundled = package / "app" / "resources" / "codex.exe"
+        self.touch(bundled)
+        hinted = self.root / "configured" / "codex.exe"
+        self.touch(hinted)
+        with patch("parallellife.runtime._windows_appx_roots", return_value=[package]):
+            result = candidates(environ={**self.env, "CODEX_CLI_PATH": str(hinted)},
+                                home=self.home, system="Windows")
+        self.assertEqual(result[:2], [hinted, bundled])
+
+    def test_probe_report_never_contains_raw_output(self):
+        report = []
+        def probe(exe, args, env, cwd):
+            if args == ("--version",):
+                return Probe(0, "codex-cli 0.163.0")
+            return Probe(1, "unexpected private diagnostic")
+        with self.assertRaises(RuntimeError):
+            self.select(probe, explicit=str(self.exe), report=report)
+        self.assertEqual(report[0]["checks"][0]["status"], "unrecognized")
+        self.assertNotIn("private diagnostic", json.dumps(report))
 
     def test_macos_user_app_and_linux_path(self):
         mac = self.home / "Applications" / "Codex.app" / "Contents" / "Resources" / "codex"

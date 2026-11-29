@@ -142,7 +142,10 @@ def prepare(runtime: Runtime, job: Path, refs: list[Path], director: str,
             "-c", 'permissions.parallel_life.filesystem={":minimal"="read",' + profile + '="read"}']
     if os.name == "nt":
         args += ["-c", 'windows.sandbox="elevated"']
-    for tool in ("shell_tool", "unified_exec", "apps", "hooks", "request_permissions_tool"):
+    args += ["-c", "mcp_servers={}", "-c", 'permissions.parallel_life.network.enabled=false']
+    for tool in ("shell_tool", "unified_exec", "apps", "hooks", "request_permissions_tool",
+                 "plugins", "remote_plugin", "computer_use", "browser_use", "multi_agent",
+                 "multi_agent_v2", "skill_mcp_dependency_install", "view_image"):
         args += ["--disable", tool]
     args += ["--enable", "image_generation", "--json", "--ephemeral", "--skip-git-repo-check",
              "--cd", str(job), "--output-schema", str(job / "codex-schema.json"),
