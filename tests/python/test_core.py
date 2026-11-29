@@ -1,0 +1,152 @@
+import os
+import hashlib
+import json
+import tempfile
+import unittest
+from datetime import date, datetime, timezone, timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+from parallellife.creative import direction
+from parallellife.paths import data_root
+from parallellife.state import read_settings, fingerprint, consent_matches, due
+from parallellife.runtime import Probe, RuntimeError, candidates, select_runtime
+
+
+class CoreTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.env = {"PATH": str(self.bin), "LOCALAPPDATA": str(self.root / "local"),
+                    "CODEX_HOME": str(self.root / "codex home"), "OPENAI_API_KEY": "synthetic"}
+        self.exe = self.bin / ("codex.exe" if os.name == "nt" else "codex")
+        self.touch(self.exe)
+
+    def touch(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("synthetic")
+        path.chmod(0o700)
+
+    def select(self, probe, **kwargs):
+        return select_runtime(cwd=self.root, home=self.home, environ=self.env, probe=probe, **kwargs)
+
+    def test_windows_desktop_without_running_process(self):
+        local = Path(self.env["LOCALAPPDATA"])
+        desktop = local / "OpenAI" / "Codex" / "bin" / "version" / "codex.exe"
+        standalone = local / "Programs" / "OpenAI" / "Codex" / "bin" / "codex.exe"
+        for path in (desktop, standalone):
+            self.touch(path)
+        result = candidates(environ=self.env, home=self.home, system="Windows")
+        self.assertEqual(result[:2], [desktop, standalone])
+        self.assertEqual(candidates(str(standalone), environ=self.env, home=self.home, system="Windows"), [standalone])
+
+    def test_macos_user_app_and_linux_path(self):
+        mac = self.home / "Applications" / "Codex.app" / "Contents" / "Resources" / "codex"
+        self.touch(mac)
+        self.assertIn(mac, candidates(environ=self.env, home=self.home, system="Darwin"))
+        linux = self.bin / "codex"
+        self.touch(linux)
+        self.assertIn(linux, candidates(environ=self.env, home=self.home, system="Linux"))
+
+    def test_existing_auth_store_and_exact_environment(self):
+        calls = []
+        def probe(exe, args, env, cwd):
+            self.assertNotIn("OPENAI_API_KEY", env)
+            self.assertEqual(env["CODEX_HOME"], self.env["CODEX_HOME"])
+            calls.append(args)
+            if args == ("--version",):
+                return Probe(0, "codex-cli 0.167.0-alpha.3")
+            if 'cli_auth_credentials_store="file"' in args:
+                return Probe(0, "Logged in using ChatGPT")
+            return Probe(1, "Not logged in")
+        runtime = self.select(probe, explicit=str(self.exe))
+        self.assertEqual(runtime.store, "file")
+        self.assertEqual(runtime.auth_args, calls[-1][:2])
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(runtime.environment(self.env)["CODEX_HOME"], self.env["CODEX_HOME"])
+
+    def test_non_chatgpt_stops_and_missing_is_distinct(self):
+        for status, expected in [(Probe(0, "Other login"), "other_login"),
+                                 (Probe(1, "Not logged in"), "login_missing"),
+                                 (Probe(2, ""), "probe_failed")]:
+            def probe(exe, args, env, cwd):
+                return Probe(0, "codex-cli 0.163.0") if args == ("--version",) else status
+            with self.assertRaises(RuntimeError) as caught:
+                self.select(probe, explicit=str(self.exe))
+            self.assertEqual(caught.exception.code, expected)
+
+    def test_skip_old_runtime(self):
+        other = self.home / ".local" / "bin" / self.exe.name
+        self.touch(other)
+        def probe(exe, args, env, cwd):
+            if args == ("--version",):
+                return Probe(0, "codex-cli 0.100.0" if exe == self.exe else "codex-cli 0.163.0")
+            return Probe(0, "Logged in using ChatGPT")
+        with patch("parallellife.runtime.candidates", return_value=[self.exe, other]):
+            self.assertEqual(self.select(probe).executable, other)
+
+    def test_data_paths(self):
+        self.assertEqual(data_root(environ=self.env, home=self.home, system="Windows"),
+                         Path(self.env["LOCALAPPDATA"]) / "ParallelLife")
+        self.assertEqual(data_root(environ={}, home=self.home, system="Darwin"),
+                         self.home / "Library" / "Application Support" / "ParallelLife")
+        self.assertEqual(data_root(environ={"XDG_DATA_HOME": str(self.root)}, home=self.home, system="Linux"),
+                         self.root / "ParallelLife")
+
+    def test_v1_settings_and_consent_compatibility(self):
+        image = self.root / "ref.png"
+        image.write_bytes(b"synthetic")
+        digest = hashlib.sha256(b"synthetic").hexdigest().upper()
+        expected = hashlib.sha256(digest.encode()).hexdigest().upper()
+        self.assertEqual(fingerprint([image]), expected)
+        settings = self.root / "settings.json"
+        settings.write_text(json.dumps({"referenceConsent": True, "consentFingerprint": expected,
+                                        "futureField": "preserve"}), encoding="utf-8-sig")
+        values = read_settings(self.root)
+        self.assertTrue(consent_matches(values, [image]))
+        self.assertEqual(values["futureField"], "preserve")
+        image.write_bytes(b"changed")
+        self.assertFalse(consent_matches(values, [image]))
+        settings.write_text('{"referenceConsent":"true"}')
+        with self.assertRaises(ValueError):
+            read_settings(self.root)
+
+    def test_schedule_interval_no_backlog(self):
+        settings = read_settings(self.root)
+        now = datetime.now(timezone.utc)
+        record = {"createdUtc": (now - timedelta(hours=7)).isoformat()}
+        self.assertFalse(due(settings, [record], now))
+        settings.update(autoEnabled=True, intervalHours=6)
+        self.assertTrue(due(settings, [record], now))
+        self.assertFalse(due(settings, [{"createdUtc": now.isoformat()}], now))
+
+    def test_rotation_never_starves(self):
+        for roll in (0, 99):
+            prior, seen = None, set()
+            for _ in range(200):
+                result = direction("Director", date(2026, 11, 27), prior, (roll,) * 4)
+                prior = json.loads(json.dumps(result["rotation"]))
+                seen.update(prior["selected"].items())
+                self.assertLess(max(prior["misses"].values()), 40)
+            self.assertEqual(len(seen), 13)
+
+    def test_creative_preserves_rotation_and_prompt(self):
+        summer = direction("Director", date(2026, 6, 1), rolls=(99,99,99,99))
+        self.assertEqual(summer["rotation"]["selected"], dict.fromkeys(("creative","presence","season","detail"), "free"))
+        self.assertTrue(summer["text"].startswith("Director\n\nLocal calendar date: 2026-06-01 (Monday)."))
+        christmas = direction("Director", date(2026, 12, 25), rolls=(0,0,30,0))
+        self.assertEqual(christmas["rotation"]["selected"]["season"], "seasonal")
+        self.assertIn("Creative nudge: be delightfully unhinged.", christmas["text"])
+        aged = direction("Director", date(2026, 6, 1),
+                         {"misses": {"creative.sexuality": 100}}, rolls=(99,99,99,99))
+        self.assertEqual(aged["creativeMode"], "sexuality")
+        self.assertEqual(aged["rotation"]["misses"]["creative.sexuality"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
