@@ -461,7 +461,9 @@ function Invoke-Worker {
             # Only known local bridge error codes become user-visible; never leak raw CLI output.
             switch ($_.Exception.Data['ParallelLifeCode']) {
                 'CodexCapabilityUnverified' { $message = 'Use official Codex CLI 0.163.0 or newer. Could not verify its version. No photos were submitted.' }
-                'CodexLoginRequired' { $message = 'Sign in to Codex with ChatGPT using codex login. No photos were submitted.' }
+                'CodexLoginRequired' { $message = 'The selected Codex login is not a ChatGPT session. API-key fallback is disabled. No photos were submitted.' }
+                'CodexLoginMissing' { $message = 'No existing ChatGPT login found. Check Codex selection and CODEX_HOME, or sign in with the official Codex login command. No photos were submitted.' }
+                'CodexAuthProbeFailed' { $message = 'Codex could not verify its existing login. Check Codex selection and CODEX_HOME. No photos were submitted.' }
                 'CodexTimeout' { $message = 'Codex timed out. Try again; the previous wallpaper is unchanged.' }
                 'CodexFailed' { $message = 'Codex could not complete generation. Check CLI login, image quota and Windows sandbox setup.' }
                 'CodexImageMissing' { $message = 'Codex did not save an image for this session. Check image availability and quota.' }

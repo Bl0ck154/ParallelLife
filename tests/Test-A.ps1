@@ -68,11 +68,55 @@ try {
 
     # Replace the gate and subprocess only within this offline test scope.
     $originalProcess = (Get-Command Invoke-ParallelCodexProcess).ScriptBlock
+    $desktopRoot = Join-Path $base 'Desktop'
+    $oldBin = Join-Path $desktopRoot 'old'
+    $newBin = Join-Path $desktopRoot 'new'
+    [void][IO.Directory]::CreateDirectory($oldBin)
+    [void][IO.Directory]::CreateDirectory($newBin)
+    $oldExe = Join-Path $oldBin 'codex.exe'
+    $newExe = Join-Path $newBin 'codex.exe'
+    [IO.File]::WriteAllBytes($oldExe,[byte[]](0))
+    [IO.File]::WriteAllBytes($newExe,[byte[]](0))
+    [IO.Directory]::SetLastWriteTimeUtc($oldBin,[DateTime]::UtcNow.AddDays(-1))
+    [IO.Directory]::SetLastWriteTimeUtc($newBin,[DateTime]::UtcNow)
+    $desktopCandidates = @(Find-ParallelDesktopCodex -Root $desktopRoot)
+    Assert-A ($desktopCandidates.Count -eq 2 -and $desktopCandidates[0] -eq $newExe -and $desktopCandidates[1] -eq $oldExe) 'installed Desktop runtimes discovered without a running process'
+    Assert-A ((Get-ParallelCodexExecutable $fakeExe) -eq $fakeExe) 'explicit selection wins'
+    $script:probeStore = 'file'
+    $script:probeVersion = 'codex-cli 0.167.0-alpha.3.2'
+    $script:probeCalls = @()
     function Invoke-ParallelCodexProbe {
         param($Executable,$Arguments,$JobDir)
-        if ($Arguments -contains '--version') { return 'codex-cli 0.163.0' }
-        'Logged in using ChatGPT'
+        if ($Arguments -contains '--version') {
+            if ($Executable -eq $oldExe) { return 'codex-cli 0.100.0' }
+            return $script:probeVersion
+        }
+        $store = ($Arguments[1] -split '"')[1]
+        $script:probeCalls += $store
+        if ($script:probeStore -eq 'error') { throw 'Synthetic failure' }
+        if ($script:probeStore -eq 'api') { return 'Logged in using API key' }
+        if ($store -eq $script:probeStore) { return 'Logged in using ChatGPT' }
+        'Not logged in'
     }
+    foreach ($store in @('auto','file','keyring')) {
+        $script:probeStore = $store
+        $script:probeCalls = @()
+        Assert-A ((Assert-ParallelCodexCapability $fakeExe $p.JobDir) -eq $store) "select $store credential store"
+        Assert-A ($script:probeCalls[-1] -eq $store) 'stop on authenticated store'
+    }
+    $script:probeStore = 'none'
+    Assert-AThrows { Assert-ParallelCodexCapability $fakeExe $p.JobDir } 'No existing ChatGPT login'
+    $script:probeStore = 'api'; $script:probeCalls = @()
+    Assert-AThrows { Assert-ParallelCodexCapability $fakeExe $p.JobDir } 'not a ChatGPT session'
+    Assert-A ($script:probeCalls.Count -eq 1) 'do not switch stores from a known non-ChatGPT login'
+    $script:probeStore = 'error'
+    Assert-AThrows { Assert-ParallelCodexCapability $fakeExe $p.JobDir } 'could not check'
+    $script:probeStore = 'file'
+    $script:probeVersion = 'codex-cli 0.163.0-alpha.1'
+    Assert-AThrows { Assert-ParallelCodexCapability $fakeExe $p.JobDir } 'verify its version'
+    $script:probeVersion = 'codex-cli 0.167.0-alpha.3.2'
+    $selected = Select-ParallelCodexRuntime -Candidates @($oldExe,$newExe) -JobDir $p.JobDir
+    Assert-A ($selected.Executable -eq $newExe -and $selected.AuthStore -eq 'file') 'skip unsupported installed runtime and use compatible signed-in runtime'
     function Get-ParallelCodexHome { $base }
     Assert-A ((Get-ParallelCodexThreadId '{"type":"thread.started","thread_id":"12345678-1234-1234-1234-123456789abc"}') -eq '12345678-1234-1234-1234-123456789abc') 'trusted thread event'
     Assert-AThrows { Get-ParallelCodexThreadId '{"type":"thread.started","thread_id":"../outside"}' } 'Invalid Codex thread'
@@ -135,6 +179,7 @@ try {
     }
     $schema = [IO.File]::ReadAllText((Join-Path $p.JobDir 'codex-schema.json')) | ConvertFrom-Json
     Assert-A (@($schema.properties.PSObject.Properties).Count -eq 2 -and $schema.required -contains 'imagePrompt' -and $schema.required -contains 'concept') 'concept and reported image prompt; no output path'
+    Assert-A ($script:seen.Args -contains 'cli_auth_credentials_store="file"' -and $script:seen.Args -notcontains 'cli_auth_credentials_store="auto"') 'generation uses the same successful auth store'
     Assert-A ($script:seen.Args -contains 'default_permissions="parallel_life"') 'restricted permission profile'
     Assert-A ($script:seen.Args -contains '--json') 'official thread event mode'
     Assert-A ($script:seen.Args -notcontains 'danger-full-access') 'no bypass'
