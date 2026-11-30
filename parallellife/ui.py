@@ -67,12 +67,33 @@ class App:
         window.title("ParallelLife v" + version + (" — Python preview" if not self.enabled else ""))
         window.geometry("1080x760")
         window.minsize(800, 620)
+        from tkinter import font
         style = ttk.Style(window)
-        style.configure("Title.TLabel", font=("TkDefaultFont", 17, "bold"))
-        style.configure("Section.TLabel", font=("TkDefaultFont", 11, "bold"))
-        style.configure("Muted.TLabel", foreground="#626b79")
-        style.configure("Nav.TButton", padding=(12, 8))
-        style.configure("Action.TButton", padding=(10, 6))
+        style.theme_use("clam")
+        bg, ink, muted, accent = "#f4f6fa", "#172333", "#536479", "#285ba7"
+        window.configure(bg=bg)
+        font.nametofont("TkDefaultFont", root=window).configure(size=10)
+        default = font.nametofont("TkDefaultFont", root=window)
+        family = default.actual("family")
+        style.configure(".", background=bg, foreground=ink, font=default)
+        style.configure("TFrame", background=bg)
+        style.configure("TLabel", background=bg, foreground=ink)
+        style.configure("Title.TLabel", font=(family, 18, "bold"))
+        style.configure("Section.TLabel", font=(family, 12, "bold"))
+        style.configure("Muted.TLabel", foreground=muted)
+        style.configure("TButton", background="#ffffff", bordercolor="#c5ceda", padding=(9,5))
+        style.map("TButton", background=[("active","#e5edf8"),("disabled","#e9edf3")],
+                  foreground=[("disabled","#6e7c8e")])
+        style.configure("Nav.TButton", padding=(15, 8))
+        style.configure("ActiveNav.TButton", padding=(15,8), background=accent, foreground="white", bordercolor=accent)
+        style.map("ActiveNav.TButton", background=[("active","#214b89")], foreground=[("active","white")])
+        style.configure("Primary.TButton", background=accent, foreground="white", padding=(14,7))
+        style.map("Primary.TButton", background=[("active","#214b89"),("disabled","#dbe3ee")],
+                  foreground=[("disabled","#59697b")])
+        style.configure("TNotebook", background=bg, borderwidth=0)
+        style.configure("TNotebook.Tab", padding=(10,6))
+        style.configure("TLabelframe", background=bg, bordercolor="#c5ceda")
+        style.configure("TLabelframe.Label", background=bg, foreground=ink, font=(family,11,"bold"))
         header = ttk.Frame(window, padding=(18, 12))
         header.pack(fill="x")
         ttk.Label(header, text="ParallelLife", style="Title.TLabel").pack(side="left")
@@ -102,7 +123,7 @@ class App:
         self.concept.bind("<Configure>", lambda e: self.concept.configure(wraplength=max(1,e.width)))
         actions = ttk.Frame(body)
         actions.pack(fill="x", pady=4)
-        self.generate_button = ttk.Button(actions, text="Generate", command=self.start_generation)
+        self.generate_button = ttk.Button(actions, text="Generate", command=self.start_generation, style="Primary.TButton")
         self.generate_button.pack(side="left", padx=(0, 4))
         ttk.Button(actions, text="Preview", command=self.zoom).pack(side="left", padx=4)
         self.cancel_button = ttk.Button(actions, text="Cancel", command=self.cancel, state="disabled")
@@ -206,7 +227,7 @@ class App:
                 page.grid_remove()
         self.pages[name].tkraise()
         for key, button in self.nav_buttons.items():
-            button.configure(state="disabled" if key == name else "normal")
+            button.configure(style="ActiveNav.TButton" if key == name else "Nav.TButton")
 
     def zoom(self, record=None):
         record = record or self.selected
@@ -236,8 +257,10 @@ class App:
             canvas.delete("all")
             try:
                 with Image.open(path) as image:
-                    image.thumbnail((w, h))
-                    canvas.photo = ImageTk.PhotoImage(image)
+                    scale = min(w/image.width, h/image.height)
+                    fitted = image.resize((max(1,round(image.width*scale)), max(1,round(image.height*scale))),
+                                          Image.Resampling.LANCZOS)
+                    canvas.photo = ImageTk.PhotoImage(fitted)
                 canvas.create_image(w//2, h//2, image=canvas.photo)
             except (OSError, ValueError):
                 canvas.create_text(w//2, h//2, text="Preview unavailable", fill="white")
@@ -264,17 +287,29 @@ class App:
         split.add(left, weight=1)
         split.add(right, weight=3)
         records = list(self.records)
-        listing = ttk.Treeview(left, columns=("date",), show="tree headings", selectmode="browse", height=5)
-        listing.heading("#0", text="Wallpaper")
-        listing.heading("date", text="Date")
-        listing.column("#0", width=190, minwidth=130, stretch=True)
-        listing.column("date", width=82, minwidth=82, stretch=False)
-        ttk.Style(self.window).configure("Treeview", rowheight=70)
-        scroll = ttk.Scrollbar(left, orient="vertical", command=listing.yview)
-        listing.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right", fill="y")
-        listing.pack(side="left", fill="both", expand=True)
+        # One card per wallpaper: thumbnail, short title, date, feedback.
+        # Only the list itself scrolls, and only when its content overflows.
+        selected_index = tk.IntVar(value=0 if records else -1)
+        list_canvas = tk.Canvas(left, bg="#f4f6fa", highlightthickness=0, width=245, height=1)
+        scroll = ttk.Scrollbar(left, orient="vertical", command=list_canvas.yview)
+        list_canvas.configure(yscrollcommand=scroll.set)
+        list_canvas.pack(side="left", fill="both", expand=True)
+        items = ttk.Frame(list_canvas)
+        embedded = list_canvas.create_window(0,0,window=items,anchor="nw")
+        def list_layout(_=None):
+            width = list_canvas.winfo_width()
+            if width > 1:
+                list_canvas.itemconfigure(embedded,width=width)
+            list_canvas.configure(scrollregion=list_canvas.bbox("all"))
+            if items.winfo_reqheight() > list_canvas.winfo_height():
+                if not scroll.winfo_manager():
+                    scroll.pack(side="right",fill="y",before=list_canvas)
+            elif scroll.winfo_manager():
+                scroll.pack_forget()
+        list_canvas.bind("<Configure>",list_layout)
+        items.bind("<Configure>",list_layout)
         panel.thumbnails = []
+        cards = []
         for i, record in enumerate(records):
             thumb = None
             try:
@@ -284,10 +319,15 @@ class App:
             except (OSError, ValueError):
                 pass
             date = record["createdUtc"][:10]
-            marker = ("★ " if record["favorite"] else "") + ({"like":"+ ","dislike":"− "}.get(record["rating"], ""))
-            title = record["concept"][:26].rstrip() + ("…" if len(record["concept"]) > 26 else "")
-            listing.insert("", "end", iid=str(i), text=f"{marker}{title}", values=(date,),
-                           **({"image":thumb} if thumb else {}))
+            marker = ("★ " if record["favorite"] else "") + ({"like":"Liked · ","dislike":"Disliked · "}.get(record["rating"], ""))
+            title = record["concept"][:20].rstrip() + ("…" if len(record["concept"]) > 20 else "")
+            card = tk.Button(items, text=f"{title}\n{marker}{date}", compound="left", anchor="w",
+                             justify="left", relief="flat", borderwidth=0, padx=8,pady=8,
+                             bg="#ffffff", fg="#172333", activebackground="#e2ecfb",
+                             command=lambda i=i: select(i),
+                             **({"image":thumb} if thumb else {}))
+            card.pack(fill="x",pady=(0,5))
+            cards.append(card)
         preview = tk.Canvas(right, bg="#202020", highlightthickness=0, width=1, height=1)
         preview.pack(fill="both", expand=True)
         details = ttk.Notebook(right)
@@ -322,8 +362,13 @@ class App:
             widget.insert("1.0", value)
             widget.configure(state="disabled")
         def selected():
-            ids = listing.selection()
-            return records[int(ids[0])] if ids else None
+            index = selected_index.get()
+            return records[index] if 0 <= index < len(records) else None
+        def select(index):
+            selected_index.set(index)
+            for i, card in enumerate(cards):
+                card.configure(bg="#dce9fc" if i == index else "#ffffff")
+            change()
         def draw(_=None):
             w,h = preview.winfo_width(),preview.winfo_height()
             if min(w,h) <= 1:
@@ -373,12 +418,10 @@ class App:
         ttk.Button(bar, text="Full preview", command=lambda: self.zoom(selected()) if selected() else None).pack(side="left")
         ttk.Button(bar, text="Save copy", command=export).pack(side="left", padx=5)
         ttk.Button(bar, text="Copy details", command=copy).pack(side="left")
-        listing.bind("<<TreeviewSelect>>", change)
         preview.bind("<Configure>", draw)
         preview.bind("<Button-1>", lambda _: self.zoom(selected()) if selected() else None)
         if records:
-            listing.selection_set("0")
-            change()
+            select(0)
         else:
             put(concept, "No wallpapers yet.")
         self.show_page("gallery")
