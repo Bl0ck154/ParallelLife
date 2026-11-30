@@ -10,6 +10,7 @@ import tkinter as tk
 from PIL import Image
 
 from parallellife.ui import App, launch
+from parallellife.updater import Update
 from parallellife.worker import atomic_json
 
 
@@ -30,7 +31,9 @@ def main():
             calls.append(explicit)
             return {"ok": True, "selected": {"version":"codex-cli 0.163.0","store":"auto"}}
         with patch("parallellife.ui.diagnose", side_effect=fake), patch(
-                "parallellife.ui.synthetic_image", side_effect=AssertionError("automatic generation forbidden")) as smoke:
+                "parallellife.ui.synthetic_image", side_effect=AssertionError("automatic generation forbidden")) as smoke, patch(
+                "parallellife.ui.updater.check", return_value=Update("available","Version 0.3.1 is available.",version="0.3.1")) as updates, patch(
+                "parallellife.ui.updater.install", side_effect=AssertionError("auto-install without opt-in")) as install:
             assert launch(root, checkout, check_ui=True) == 0
             calls.clear()
             window = tk.Tk()
@@ -44,6 +47,15 @@ def main():
             try:
                 until(lambda: app.auth_report is not None)
                 assert calls == [""], calls
+                until(lambda: app.update_result is not None)
+                assert updates.called
+                assert app.update_result.state == "available"
+                assert not app.auto_update.get()
+                install.assert_not_called()
+                app.navigate("updates")
+                window.update_idletasks()
+                assert app.current_page == "updates"
+                assert app.update_buttons[1].cget("state") == "normal"
                 assert "Signed in with ChatGPT" in app.auth_text.get()
                 # Capture synthetic screens on the virtual display for visual QA.
                 capture_dir = os.environ.get("PARALLELLIFE_UI_SCREENSHOTS")
@@ -51,7 +63,7 @@ def main():
                     from PIL import ImageGrab
                     folder = Path(capture_dir)
                     folder.mkdir(parents=True, exist_ok=True)
-                    for name in ("home", "gallery", "settings"):
+                    for name in ("home", "gallery", "settings", "updates"):
                         app.navigate(name)
                         window.update()
                         x,y = window.winfo_rootx(),window.winfo_rooty()
@@ -75,7 +87,7 @@ def main():
                 assert app.current_page == "home"
                 assert not any(isinstance(c, tk.Toplevel) for c in window.winfo_children())
                 window.geometry("800x620")
-                for name in ("gallery", "settings", "home"):
+                for name in ("gallery", "settings", "updates", "home"):
                     app.navigate(name)
                     window.update_idletasks()
                     page = app.pages[name]
@@ -88,6 +100,23 @@ def main():
                 assert calls == ["", "alternate"], calls
                 assert "Signed in with ChatGPT" in app.auth_text.get()
                 smoke.assert_not_called()
+                install.assert_not_called()
+                # Exercise the install and automatic opt-in UI without touching Git.
+                install.side_effect = None
+                install.return_value = Update("installed", "Version 0.3.1 installed.", version="0.3.1")
+                with patch("parallellife.ui.updater.set_auto") as preference, patch(
+                        "parallellife.ui.updater.restart", side_effect=OSError("synthetic restart")) as restart:
+                    app.navigate("updates")
+                    app.auto_update.set(True)
+                    app.change_auto_update()
+                    until(lambda: not app.update_busy)
+                    preference.assert_called_once_with(checkout, True)
+                    app.auto_update.set(True)
+                    app.navigate("home")
+                    app.last_interaction = time.monotonic() - 15
+                    until(lambda: app.update_result.state == "installed")
+                    install.assert_called_once()
+                    restart.assert_called_once_with(checkout, root)
             finally:
                 window.destroy()
         after = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}

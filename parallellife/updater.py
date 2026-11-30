@@ -1,0 +1,195 @@
+"""Noninteractive, fast-forward-only updates from the official Git checkout."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from contextlib import contextmanager, ExitStack
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+from .processes import hidden_process_options, windowless_python
+
+REPOSITORY = "Bl0ck154/ParallelLife"
+REMOTE_URLS = {
+    "https://github.com/bl0ck154/parallellife",
+    "git@github.com:bl0ck154/parallellife",
+    "ssh://git@github.com/bl0ck154/parallellife",
+}
+SHA = re.compile(r"[0-9a-f]{40,64}\Z")
+VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+\Z")
+
+
+class UpdateError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Update:
+    state: str
+    message: str
+    current: str = ""
+    target: str = ""
+    version: str = ""
+    automatic: bool | None = None
+
+
+def git(root: Path, *args: str, timeout: int = 20) -> str:
+    executable = shutil.which("git")
+    if not executable:
+        raise UpdateError("Git is not installed. Use a Git clone to enable updates.")
+    env = dict(os.environ)
+    env.update(GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="Never",
+               GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10",
+               SSH_ASKPASS_REQUIRE="never", GIT_ASKPASS="")
+    # Ignore ambient repository redirection variables; use the actual app checkout.
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+        env.pop(key, None)
+    try:
+        result = subprocess.run([executable, "-C", str(root), "-c", "core.askPass=", *args],
+                                stdin=subprocess.DEVNULL, capture_output=True,
+                                text=True, encoding="utf-8", errors="replace",
+                                env=env, timeout=timeout, **hidden_process_options())
+    except (OSError, subprocess.TimeoutExpired):
+        raise UpdateError("Git is unavailable or the request timed out.") from None
+    if result.returncode:
+        # Never show raw Git output: it can contain private remote URLs.
+        raise UpdateError("Git operation failed. Check your connection and existing GitHub access.")
+    return result.stdout.strip()
+
+
+def validate_checkout(root: Path, run=git) -> None:
+    if not (root / ".git").exists():
+        raise UpdateError("This is not a Git clone. Install from the repository to enable updates.")
+    top = Path(run(root, "rev-parse", "--show-toplevel")).resolve()
+    if top != root.resolve():
+        raise UpdateError("The application is not the root of its Git checkout.")
+    remote = run(root, "remote", "get-url", "origin").lower().rstrip("/").removesuffix(".git")
+    if remote not in REMOTE_URLS:
+        raise UpdateError("Updates are available only from the official ParallelLife repository.")
+    if run(root, "branch", "--show-current") != "main":
+        raise UpdateError("Switch to the main branch to enable automatic updates.")
+    if run(root, "status", "--porcelain", "--untracked-files=all"):
+        raise UpdateError("Local changes detected. Updates will not overwrite them.")
+
+
+def auto_preference(root: Path, run=git) -> bool:
+    try:
+        return run(root, "config", "--local", "--get", "parallellife.autoupdate") == "true"
+    except UpdateError:
+        return False
+
+
+def set_auto(root: Path, enabled: bool, run=git) -> None:
+    # Preference belongs to this checkout, not the legacy application data.
+    validate_checkout(root, run)
+    run(root, "config", "--local", "parallellife.autoupdate", "true" if enabled else "false")
+
+
+def check(root: Path, run=git) -> Update:
+    automatic = None
+    try:
+        validate_checkout(root, run)
+        automatic = auto_preference(root, run)
+        current = run(root, "rev-parse", "HEAD")
+        # Fetch a specific branch, not arbitrary tags, without merging code.
+        run(root, "fetch", "--no-tags", "origin", "refs/heads/main", timeout=40)
+        target = run(root, "rev-parse", "FETCH_HEAD")
+        if not SHA.fullmatch(current) or not SHA.fullmatch(target):
+            raise UpdateError("Could not verify the update commit.")
+        version = run(root, "show", target + ":VERSION")
+        if not VERSION.fullmatch(version):
+            raise UpdateError("The update does not contain a valid version.")
+        if current == target:
+            return Update("current", f"Version {version} is up to date.", current, target, version, automatic)
+        if run(root, "merge-base", current, target) != current:
+            raise UpdateError("Local history has diverged. No automatic merge will be performed.")
+        if run(root, "diff", "--name-only", current, target, "--", "requirements.txt"):
+            return Update("dependencies", f"Version {version} requires a dependency update. Update manually.",
+                          current, target, version, automatic)
+        return Update("available", f"Version {version} is available.", current, target, version, automatic)
+    except UpdateError as exc:
+        return Update("unavailable", str(exc), automatic=automatic)
+
+
+@contextmanager
+def legacy_worker_guard():
+    """Coordinate with the current Windows rollback worker's per-user mutex."""
+    if os.name != "nt":
+        yield
+        return
+    import csv
+    import ctypes
+    from ctypes import wintypes
+    try:
+        whoami = Path(os.environ["SystemRoot"]) / "System32" / "whoami.exe"
+        result = subprocess.run([str(whoami), "/user", "/fo", "csv", "/nh"],
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                errors="replace", timeout=5, **hidden_process_options())
+        sid = next(csv.reader(result.stdout.splitlines()))[-1]
+        if result.returncode or not re.fullmatch(r"S-\d+(?:-\d+)+", sid):
+            raise ValueError()
+    except (OSError, ValueError, KeyError, IndexError, StopIteration, subprocess.TimeoutExpired):
+        raise UpdateError("Could not verify that the legacy worker is idle.") from None
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel.CreateMutexW.restype = wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.ReleaseMutex.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.CreateMutexW(None, False, "Global\\ParallelLife-" + sid)
+    if not handle:
+        raise UpdateError("Could not lock the legacy wallpaper worker.")
+    owned = False
+    try:
+        owned = kernel.WaitForSingleObject(handle, 0) in (0, 0x80)
+        if not owned:
+            raise UpdateError("Wallpaper generation is active. Try the update later.")
+        yield
+    finally:
+        if owned:
+            kernel.ReleaseMutex(handle)
+        kernel.CloseHandle(handle)
+
+
+def install(root: Path, expected: Update, run=git, *, data_root: Path | None = None,
+            python_active: bool = False) -> Update:
+    try:
+        if expected.state != "available" or not SHA.fullmatch(expected.target):
+            raise UpdateError("No verified update is available.")
+        # Re-fetch and re-check immediately before installation.
+        fresh = check(root, run)
+        if fresh.state != "available" or fresh.target != expected.target or fresh.current != expected.current:
+            raise UpdateError("The checkout or available update changed. Check again.")
+        with ExitStack() as stack:
+            if data_root is not None:
+                stack.enter_context(legacy_worker_guard())
+                if python_active:
+                    from .worker import Busy, worker_lock
+                    try:
+                        stack.enter_context(worker_lock(data_root))
+                    except Busy:
+                        raise UpdateError("Wallpaper generation is active. Try the update later.") from None
+            validate_checkout(root, run)
+            if run(root, "rev-parse", "HEAD") != fresh.current:
+                raise UpdateError("The checkout changed. Check again.")
+            run(root, "merge", "--ff-only", "--no-overwrite-ignore", fresh.target, timeout=40)
+            if run(root, "rev-parse", "HEAD") != fresh.target:
+                raise UpdateError("Could not confirm the installed revision.")
+        return Update("installed", f"Version {fresh.version} installed. Restarting…",
+                      fresh.current, fresh.target, fresh.version, fresh.automatic)
+    except UpdateError as exc:
+        return Update("unavailable", str(exc))
+    except (OSError, ValueError):
+        return Update("unavailable", "Could not safely install the update.")
+
+
+def restart(root: Path, data_root: Path) -> None:
+    executable = str(windowless_python(Path(sys.executable)))
+    subprocess.Popen([executable, "-m", "parallellife", "ui", "--data-root", str(data_root)],
+                     cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=os.name != "nt",
+                     **hidden_process_options())

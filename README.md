@@ -8,7 +8,7 @@ One Python desktop application for personalized AI wallpapers on Windows, macOS 
 
 Install Python 3.12 or newer with Tkinter. On Linux, your distribution may package Tkinter separately (for example, python3-tk on Ubuntu). Install the official Codex CLI (0.163.0 or newer) and sign in with ChatGPT if not already signed in.
 
-Clone or extract the repository and, from the checkout, install the small Python dependencies once:
+Clone the repository with Git (an extracted archive does not support in-app updates) and, from the checkout, install the small Python dependencies once:
 
 ```sh
 python -m pip install -r requirements.txt
@@ -40,7 +40,11 @@ Local data remains in the existing Windows folder (%LOCALAPPDATA%/ParallelLife),
 
 ## Updating and rollback
 
-Close ParallelLife, run git pull, install dependencies if changed, and start the same launcher. The version is stored in VERSION.
+The current version is shown in the header. ParallelLife checks the official `Bl0ck154/ParallelLife` repository's `main` branch at startup and once per hour while running. Open **Updates** from the footer or Settings to check immediately, see the result and select **Update and restart**. Enable **Automatically install available updates when idle** to opt into automatic installation; it restarts only after the Home screen has been idle and local generation/diagnostics have finished. The preference is stored in local Git configuration, not personal data.
+
+Updates reuse the existing Git credentials noninteractively, require a clean main checkout from the official repository, and fast-forward only to the verified commit. They do not reset local changes, overwrite ignored files or install unreviewed dependencies. Both the legacy Windows worker mutex and active Python worker lock are respected during installation. A changed requirements.txt, unsupported clone, diverged history or unavailable GitHub access requires manual intervention; see the update page for the reason. No API token is needed or collected by ParallelLife. A Git command or existing credential helper may have its own externally configured behavior.
+
+Manual fallback: close ParallelLife, run git pull, install dependencies if changed, and start the same launcher. The version is stored in VERSION.
 
 The old Windows-only application is retained temporarily as an explicit rollback (`StartLegacy.vbs`), not the default and not the target architecture. Its existing native sandbox assertion is unresolved. Existing legacy scheduled tasks are not automatically removed by this preview; disable them in the old application before future cutover. Do not run both workers against the same data. The legacy implementation will be removed only after real acceptance and migration.
 
