@@ -1,5 +1,8 @@
 # Provisional integration interfaces v1
 
+> Architecture update: the primary implementation is now Python + Tkinter + Pillow on Windows, macOS and GNOME Linux. See [Python migration](docs/python-migration.md) and README for the current entrypoints and acceptance gates. PowerShell interfaces below describe the retained legacy rollback and storage contract, not the target architecture. Preserve the data, consent and isolation invariants.
+
+
 This is a suggested integration baseline, not a frozen architecture. Agents can implement compatible mocks now, propose changes, or use another stack. Describe any incompatible change and migration/adapter in your PR; the lead coordinates with affected agents before integration. PowerShell syntax below describes the initial proposal, not a compulsory implementation. Defaults, filenames, data structures, limits and signatures may be revised when justified. Preserve consent, privacy, truthful verification and safe failure behavior.
 
 ## Storage

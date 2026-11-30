@@ -18,7 +18,7 @@ from uuid import uuid4
 from PIL import Image, ImageTk, ImageOps
 
 from .activation import active
-from .runtime import RuntimeError, select_runtime
+from .doctor import diagnose, synthetic_image
 from .state import consent_matches, fingerprint, plain, read_settings
 from .worker import atomic_json, directory, history_at
 from .ui_model import references, gallery_image, record_details
@@ -46,6 +46,7 @@ class App:
         self.cancel_pending = False
         self.probe_queue = queue.SimpleQueue()
         self.checking = False
+        self.synthetic_check = False
         self.records = []
         self.selected = None
         self.photo = None
@@ -93,6 +94,9 @@ class App:
         messagebox.showwarning("ParallelLife", message, parent=self.window)
 
     def close(self):
+        if self.checking and self.synthetic_check:
+            self.alert("The synthetic image test is still running. Close after it completes.")
+            return
         if self.cancel_pending and self.process and self.process.poll() is None:
             self.alert("Cancellation is still being delivered.")
             return
@@ -114,7 +118,7 @@ class App:
                 value = json.loads(status_path.read_text(encoding="utf-8-sig"))
                 self.status.configure(text=str(value.get("message", "Ready."))[:400])
             elif not self.enabled:
-                self.status.configure(text="Python preview: gallery and login check are available. Generation, feedback and scheduling are not activated.")
+                self.status.configure(text="Python preview: gallery and Codex diagnostics are available. Personal generation and scheduling require native acceptance.")
             else:
                 self.status.configure(text="Ready.")
         except (OSError, ValueError, KeyError, TypeError):
@@ -236,7 +240,8 @@ class App:
         self.settings_panel = panel
         panel.transient(self.window)
         panel.title("ParallelLife settings")
-        panel.geometry("660x390")
+        panel.geometry("700x430")
+        panel.minsize(620, 380)
         form = ttk.Frame(panel, padding=12)
         form.pack(fill="both", expand=True)
         ttk.Label(form, text="Codex runtime (blank = auto-detect)").pack(anchor="w")
@@ -252,7 +257,12 @@ class App:
         probe_text = ttk.Label(form, text="Check existing sign-in without generating an image.", wraplength=600)
         probe_text.pack(anchor="w", pady=6)
         self.probe_label = probe_text
-        ttk.Button(form, text="Check Codex sign-in", command=self.probe).pack(anchor="w")
+        probe_actions = ttk.Frame(form)
+        probe_actions.pack(fill="x")
+        ttk.Button(probe_actions, text="Check Codex sign-in", command=self.probe).pack(side="left")
+        ttk.Button(probe_actions, text="Test image generation", command=self.smoke).pack(side="left", padx=6)
+        ttk.Button(probe_actions, text="Copy diagnostic", command=self.copy_diagnostic).pack(side="left")
+        self.probe_label.configure(text="Check sign-in first. Test image generation uses a synthetic reference only.")
         ttk.Separator(form).pack(fill="x", pady=10)
         consent_text = ttk.Label(form, text="", wraplength=600)
         consent_text.pack(anchor="w")
@@ -333,22 +343,36 @@ class App:
         if not self.enabled:
             ttk.Label(form, text="Preview mode: legacy data is read-only.").pack(anchor="w")
 
-    def probe(self):
+    def copy_diagnostic(self):
+        report = getattr(self, "last_diagnostic", None)
+        if report is None:
+            self.alert("Run a Codex check first.")
+            return
+        self.window.clipboard_clear()
+        self.window.clipboard_append(json.dumps(report, indent=2, ensure_ascii=False))
+
+    def smoke(self):
+        if self.checking:
+            return
+        if messagebox.askyesno("Test image generation",
+                "Run one online image test with an abstract synthetic reference? It may use Codex quota. "
+                "No personal photos or wallpaper settings are touched. This does not enable automatic generation.",
+                parent=self.settings_panel, default="no"):
+            self.probe(synthetic=True)
+
+    def probe(self, synthetic=False):
         if self.checking:
             return
         self.checking = True
-        self.probe_label.configure(text="Checking local Codex sign-in…")
+        self.synthetic_check = synthetic
+        self.probe_label.configure(text="Testing synthetic image delivery…" if synthetic else "Checking local Codex sign-in…")
         explicit = self.codex.get()
         def work():
             try:
-                with tempfile.TemporaryDirectory(prefix="ParallelLife-probe-") as directory:
-                    runtime = select_runtime(cwd=Path(directory).resolve(), explicit=explicit)
-                result = f"Signed in with ChatGPT · {runtime.version} · {runtime.store}\n{runtime.executable}"
-            except RuntimeError as exc:
-                result = str(exc)
+                result = synthetic_image(explicit, confirmed=True) if synthetic else diagnose(explicit)
             except Exception:
-                result = "Local Codex status could not be checked."
-            self.probe_queue.put(result)
+                result = {"ok": False, "code": "diagnostic_failed"}
+            self.probe_queue.put((synthetic, result))
         threading.Thread(target=work, daemon=True).start()
 
     def start_worker(self, mode, *args):
@@ -390,10 +414,13 @@ class App:
 
     def poll(self):
         try:
-            result = self.probe_queue.get_nowait()
+            synthetic, result = self.probe_queue.get_nowait()
             self.checking = False
+            self.synthetic_check = False
+            self.last_diagnostic = result
+            from .ui_model import diagnostic_summary
             if getattr(self, "probe_label", None) and self.probe_label.winfo_exists():
-                self.probe_label.configure(text=result)
+                self.probe_label.configure(text=diagnostic_summary(result, synthetic))
         except queue.Empty:
             pass
         except tk.TclError:

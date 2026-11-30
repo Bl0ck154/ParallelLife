@@ -11,7 +11,7 @@ from .paths import data_root
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    commands = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(dest="command")
     check = commands.add_parser("check-codex", help="Check existing Codex sign-in without generation")
     check.add_argument("--codex-path", default="")
     doctor = commands.add_parser("doctor", help="Diagnose installed Codex and CLI flags without generation")
@@ -36,10 +36,10 @@ def main() -> int:
                   synthetic_image(args.codex_path, confirmed=args.confirm_quota))
         print(json.dumps(result, indent=2))
         return 0 if result["ok"] else 1
-    if args.command == "ui":
+    if args.command in (None, "ui"):
         try:
             from .ui import launch
-            return launch(args.data_root or data_root(), checkout, check_ui=args.check_ui)
+            return launch(getattr(args, "data_root", None) or data_root(), checkout, check_ui=getattr(args, "check_ui", False))
         except ImportError:
             print("Tkinter and Pillow are required. See docs/python-migration.md.")
             return 1
