@@ -58,6 +58,19 @@ class ProcessTest(unittest.TestCase):
             self.assertEqual(Path(executable).name.lower(), "pythonw.exe")
             self.assertEqual(windowless_python(root / ".venv" / "Scripts" / "python.exe"),
                              root / ".venv" / "Scripts" / "pythonw.exe")
+            result.unlink()
+            shutil.rmtree(root / ".venv")
+            env = dict(os.environ)
+            env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env["PATH"]
+            subprocess.run([str(host), str(root / "Start.vbs")], env=env, timeout=10,
+                           check=True, **hidden_process_options())
+            deadline = time.monotonic() + 10
+            while not result.exists() and time.monotonic() < deadline:
+                time.sleep(.05)
+            self.assertTrue(result.exists(), "GUI launcher without a venv did not start")
+            console, executable = result.read_text().split("|", 1)
+            self.assertEqual(console, "0")
+            self.assertEqual(Path(executable).name.lower(), "pythonw.exe")
 
 
 if __name__ == "__main__":

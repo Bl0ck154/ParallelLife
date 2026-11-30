@@ -22,7 +22,7 @@ from .activation import active
 from .doctor import diagnose, synthetic_image
 from .state import consent_matches, fingerprint, plain, read_settings
 from .worker import atomic_json, directory, history_at
-from .ui_model import references, gallery_image, record_details, diagnostic_summary
+from .ui_model import references, gallery_image, record_details, diagnostic_summary, gallery_sections
 from .schedule import configure, current_plan
 
 
@@ -55,6 +55,7 @@ class App:
         self.probe_after = None
         self.recheck_pending = False
         self.records = []
+        self.gallery_snapshot = None
         self.selected = None
         self.photo = None
         self.loaded_path = None
@@ -64,10 +65,34 @@ class App:
         self.codex = tk.StringVar(value=self.settings["codexPath"])
         version = (checkout / "VERSION").read_text().strip()
         window.title("ParallelLife v" + version + (" — Python preview" if not self.enabled else ""))
-        window.geometry("860x650")
-        window.minsize(680, 500)
-        body = ttk.Frame(window, padding=12)
-        body.pack(fill="both", expand=True)
+        window.geometry("1080x760")
+        window.minsize(800, 620)
+        style = ttk.Style(window)
+        style.configure("Title.TLabel", font=("TkDefaultFont", 17, "bold"))
+        style.configure("Section.TLabel", font=("TkDefaultFont", 11, "bold"))
+        style.configure("Muted.TLabel", foreground="#626b79")
+        style.configure("Nav.TButton", padding=(12, 8))
+        style.configure("Action.TButton", padding=(10, 6))
+        header = ttk.Frame(window, padding=(18, 12))
+        header.pack(fill="x")
+        ttk.Label(header, text="ParallelLife", style="Title.TLabel").pack(side="left")
+        nav = ttk.Frame(header)
+        nav.pack(side="right")
+        self.nav_buttons = {}
+        for name, label in (("home", "Home"), ("gallery", "Gallery"), ("settings", "Settings")):
+            button = ttk.Button(nav, text=label, style="Nav.TButton", command=lambda n=name: self.navigate(n))
+            button.pack(side="left", padx=3)
+            self.nav_buttons[name] = button
+        ttk.Separator(window).pack(fill="x")
+        self.content = ttk.Frame(window, padding=(18, 12))
+        self.content.pack(fill="both", expand=True)
+        self.content.columnconfigure(0, weight=1)
+        self.content.rowconfigure(0, weight=1)
+        self.pages = {}
+        self.current_page = "home"
+        body = ttk.Frame(self.content)
+        self.pages["home"] = body
+        body.grid(row=0, column=0, sticky="nsew")
         self.preview = tk.Canvas(body, bg="#202020", highlightthickness=0, bd=0, width=1, height=1, cursor="hand2")
         self.preview.pack(fill="both", expand=True)
         self.preview.bind("<Configure>", self.resize_preview)
@@ -79,9 +104,7 @@ class App:
         actions.pack(fill="x", pady=4)
         self.generate_button = ttk.Button(actions, text="Generate", command=self.start_generation)
         self.generate_button.pack(side="left", padx=(0, 4))
-        ttk.Button(actions, text="Gallery", command=self.gallery).pack(side="left", padx=4)
         ttk.Button(actions, text="Preview", command=self.zoom).pack(side="left", padx=4)
-        ttk.Button(actions, text="Settings", command=self.settings_window).pack(side="left", padx=4)
         self.cancel_button = ttk.Button(actions, text="Cancel", command=self.cancel, state="disabled")
         self.cancel_button.pack(side="left", padx=4)
         feedback = ttk.Frame(body)
@@ -91,9 +114,12 @@ class App:
             button = ttk.Button(feedback, text=label, command=lambda r=rating: self.feedback(r))
             button.pack(side="left", padx=(0, 4))
             self.feedback_buttons.append(button)
-        ttk.Label(body, textvariable=self.auth_text, wraplength=620).pack(fill="x", pady=(6, 0))
-        self.status = ttk.Label(body, wraplength=800)
-        self.status.pack(fill="x", pady=(6, 0))
+        footer = ttk.Frame(window, padding=(18, 8))
+        footer.pack(fill="x", side="bottom", before=self.content)
+        ttk.Label(footer, textvariable=self.auth_text, style="Muted.TLabel", wraplength=760).pack(anchor="w")
+        self.status = ttk.Label(footer, wraplength=760)
+        self.status.pack(anchor="w")
+        self.navigate("home")
         self.refresh()
         self.window.after(750, self.poll)
         window.protocol("WM_DELETE_WINDOW", self.close)
@@ -162,64 +188,174 @@ class App:
         except (OSError, ValueError):
             self.preview.create_text(w // 2, h // 2, text="Wallpaper preview unavailable.", fill="#e8e8e8")
 
+    def navigate(self, name):
+        if name == "gallery":
+            self.gallery()
+            return
+        if name == "settings":
+            self.settings_window()
+            return
+        self.show_page(name)
+
+    def show_page(self, name):
+        self.current_page = name
+        for key, page in self.pages.items():
+            if key == name:
+                page.grid(row=0, column=0, sticky="nsew")
+            else:
+                page.grid_remove()
+        self.pages[name].tkraise()
+        for key, button in self.nav_buttons.items():
+            button.configure(state="disabled" if key == name else "normal")
+
     def zoom(self, record=None):
         record = record or self.selected
         if not record:
             return
         try:
             path = gallery_image(self.root, record)
-            panel = tk.Toplevel(self.window)
-            panel.title("Wallpaper preview")
-            with Image.open(path) as image:
-                image.thumbnail((int(panel.winfo_screenwidth() * .85), int(panel.winfo_screenheight() * .8)))
-                panel.photo = ImageTk.PhotoImage(image)
-            ttk.Label(panel, image=panel.photo).pack(padx=8, pady=8)
         except (OSError, ValueError):
             self.alert("Wallpaper preview unavailable.")
+            return
+        previous = self.current_page if self.current_page != "preview" else "home"
+        if "preview" in self.pages:
+            self.pages["preview"].destroy()
+        panel = ttk.Frame(self.content)
+        self.pages["preview"] = panel
+        panel.grid(row=0, column=0, sticky="nsew")
+        bar = ttk.Frame(panel)
+        bar.pack(fill="x", pady=(0, 10))
+        ttk.Button(bar, text="Back", command=lambda: self.show_page(previous)).pack(side="left")
+        ttk.Label(bar, text="Full wallpaper", style="Section.TLabel").pack(side="left", padx=12)
+        canvas = tk.Canvas(panel, bg="#202020", highlightthickness=0, width=1, height=1)
+        canvas.pack(fill="both", expand=True)
+        def resize(_=None):
+            w, h = canvas.winfo_width(), canvas.winfo_height()
+            if min(w, h) <= 1:
+                return
+            canvas.delete("all")
+            try:
+                with Image.open(path) as image:
+                    image.thumbnail((w, h))
+                    canvas.photo = ImageTk.PhotoImage(image)
+                canvas.create_image(w//2, h//2, image=canvas.photo)
+            except (OSError, ValueError):
+                canvas.create_text(w//2, h//2, text="Preview unavailable", fill="white")
+        canvas.bind("<Configure>", resize)
+        self.show_page("preview")
+        canvas.after_idle(resize)
 
     def gallery(self):
-        panel = tk.Toplevel(self.window)
-        panel.title("ParallelLife gallery")
-        panel.geometry("900x580")
-        left = ttk.Frame(panel, padding=8)
-        left.pack(side="left", fill="y")
-        right = ttk.Frame(panel, padding=8)
-        right.pack(side="left", fill="both", expand=True)
+        if "gallery" in self.pages and self.gallery_snapshot == self.records:
+            self.show_page("gallery")
+            return
+        if "gallery" in self.pages:
+            self.pages["gallery"].destroy()
+        self.gallery_snapshot = list(self.records)
+        panel = ttk.Frame(self.content)
+        self.pages["gallery"] = panel
+        panel.grid(row=0, column=0, sticky="nsew")
+        ttk.Label(panel, text="Your wallpapers", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(panel, text=f"{len(self.records)} saved images", style="Muted.TLabel").pack(anchor="w", pady=(0, 12))
+        split = ttk.Panedwindow(panel, orient="horizontal")
+        split.pack(fill="both", expand=True)
+        left = ttk.Frame(split, padding=(0,0,10,0))
+        right = ttk.Frame(split, padding=(10,0,0,0))
+        split.add(left, weight=1)
+        split.add(right, weight=3)
         records = list(self.records)
-        listing = tk.Listbox(left, width=36, exportselection=False)
-        listing.pack(fill="y", expand=True)
-        for record in records:
-            listing.insert("end", ("★ " if record["favorite"] else "") + record["concept"])
-        preview = ttk.Label(right, text="Select a wallpaper")
-        preview.pack(fill="both", expand=True)
-        text = tk.Text(right, wrap="word", height=12, state="disabled")
-        text.pack(fill="both", expand=True)
-        def selected():
-            indices = listing.curselection()
-            return records[indices[0]] if indices else None
-        def change(_=None):
-            record = selected()
-            if not record:
-                return
+        listing = ttk.Treeview(left, columns=("date",), show="tree headings", selectmode="browse", height=5)
+        listing.heading("#0", text="Wallpaper")
+        listing.heading("date", text="Date")
+        listing.column("#0", width=190, minwidth=130, stretch=True)
+        listing.column("date", width=82, minwidth=82, stretch=False)
+        ttk.Style(self.window).configure("Treeview", rowheight=70)
+        scroll = ttk.Scrollbar(left, orient="vertical", command=listing.yview)
+        listing.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        listing.pack(side="left", fill="both", expand=True)
+        panel.thumbnails = []
+        for i, record in enumerate(records):
+            thumb = None
             try:
                 with Image.open(gallery_image(self.root, record)) as image:
-                    image.thumbnail((500, 300))
-                    panel.photo = ImageTk.PhotoImage(image)
-                preview.configure(image=panel.photo, text="")
+                    thumb = ImageTk.PhotoImage(ImageOps.fit(image.convert("RGB"), (88,50)))
+                panel.thumbnails.append(thumb)
             except (OSError, ValueError):
-                preview.configure(image="", text="Preview unavailable.")
-            text.configure(state="normal")
-            text.delete("1.0", "end")
-            text.insert("1.0", record_details(record))
-            text.configure(state="disabled")
+                pass
+            date = record["createdUtc"][:10]
+            marker = ("★ " if record["favorite"] else "") + ({"like":"+ ","dislike":"− "}.get(record["rating"], ""))
+            title = record["concept"][:26].rstrip() + ("…" if len(record["concept"]) > 26 else "")
+            listing.insert("", "end", iid=str(i), text=f"{marker}{title}", values=(date,),
+                           **({"image":thumb} if thumb else {}))
+        preview = tk.Canvas(right, bg="#202020", highlightthickness=0, width=1, height=1)
+        preview.pack(fill="both", expand=True)
+        details = ttk.Notebook(right)
+        details.pack(fill="x", pady=(10, 6))
+        overview = ttk.Frame(details, padding=10)
+        technical = ttk.Frame(details, padding=10)
+        prompts = ttk.Frame(details, padding=8)
+        details.add(overview, text="Overview")
+        details.add(technical, text="Generation")
+        details.add(prompts, text="Prompts")
+        def text_area(parent):
+            box = tk.Text(parent, height=5, wrap="word", relief="flat", padx=6, pady=4,
+                          font="TkDefaultFont", state="disabled")
+            scrollbar = ttk.Scrollbar(parent, orient="vertical", command=box.yview)
+            box.configure(yscrollcommand=scrollbar.set)
+            scrollbar.pack(side="right", fill="y")
+            box.pack(fill="both", expand=True)
+            return box
+        concept = text_area(overview)
+        prompt_text = text_area(prompts)
+        technical.columnconfigure(1, weight=1)
+        tech_fields = {}
+        for index, key in enumerate(("Creative direction", "Subject prominence", "Generation time (seconds)",
+                                    "Reference photos", "Display", "File", "Director revision")):
+            ttk.Label(technical, text=key, style="Muted.TLabel").grid(row=index,column=0,sticky="w",padx=(0,12))
+            value = ttk.Label(technical, text="—", wraplength=320)
+            value.grid(row=index,column=1,sticky="w")
+            tech_fields[key] = value
+        def put(widget, value):
+            widget.configure(state="normal")
+            widget.delete("1.0", "end")
+            widget.insert("1.0", value)
+            widget.configure(state="disabled")
+        def selected():
+            ids = listing.selection()
+            return records[int(ids[0])] if ids else None
+        def draw(_=None):
+            w,h = preview.winfo_width(),preview.winfo_height()
+            if min(w,h) <= 1:
+                return
+            preview.delete("all")
+            record = selected()
+            try:
+                if not record:
+                    raise ValueError()
+                with Image.open(gallery_image(self.root, record)) as image:
+                    preview.photo = ImageTk.PhotoImage(ImageOps.fit(image.convert("RGB"),(w,h)))
+                preview.create_image(0,0,image=preview.photo,anchor="nw")
+            except (OSError, ValueError):
+                preview.create_text(w//2,h//2,text="No wallpaper selected",fill="white")
+        def change(_=None):
+            record = selected()
+            draw()
+            if not record:
+                return
+            fields = gallery_sections(record)
+            put(concept, fields["overview"])
+            values = dict(line.split(": ",1) for line in fields["generation"].splitlines() if ": " in line)
+            for key, widget in tech_fields.items():
+                widget.configure(text=values.get(key,"—"))
+            put(prompt_text, fields["prompts"])
         def export():
             record = selected()
             if not record:
                 return
             try:
                 path = gallery_image(self.root, record)
-                dest = filedialog.asksaveasfilename(parent=panel, initialfile=path.name,
-                                                      defaultextension=path.suffix)
+                dest = filedialog.asksaveasfilename(parent=self.window, initialfile=path.name, defaultextension=path.suffix)
                 if dest:
                     target = Path(dest).resolve()
                     if target.is_relative_to(self.root.resolve()):
@@ -227,12 +363,25 @@ class App:
                     shutil.copyfile(path, target)
             except (OSError, ValueError):
                 self.alert("Could not save the image copy.")
-        ttk.Button(left, text="Preview", command=lambda: self.zoom(selected())).pack(fill="x", pady=4)
-        ttk.Button(left, text="Save copy", command=export).pack(fill="x")
-        listing.bind("<<ListboxSelect>>", change)
+        def copy():
+            record = selected()
+            if record:
+                self.window.clipboard_clear()
+                self.window.clipboard_append(record_details(record))
+        bar = ttk.Frame(right)
+        bar.pack(fill="x")
+        ttk.Button(bar, text="Full preview", command=lambda: self.zoom(selected()) if selected() else None).pack(side="left")
+        ttk.Button(bar, text="Save copy", command=export).pack(side="left", padx=5)
+        ttk.Button(bar, text="Copy details", command=copy).pack(side="left")
+        listing.bind("<<TreeviewSelect>>", change)
+        preview.bind("<Configure>", draw)
+        preview.bind("<Button-1>", lambda _: self.zoom(selected()) if selected() else None)
         if records:
-            listing.selection_set(0)
+            listing.selection_set("0")
             change()
+        else:
+            put(concept, "No wallpapers yet.")
+        self.show_page("gallery")
 
     def save_settings(self, values):
         if not self.enabled:
@@ -242,24 +391,22 @@ class App:
         self.settings = values
 
     def settings_window(self):
-        if self.settings_panel is not None and self.settings_panel.winfo_exists():
-            self.settings_panel.lift()
-            self.settings_panel.focus_set()
+        if "settings" in self.pages:
+            self.show_page("settings")
             return
-        panel = tk.Toplevel(self.window)
+        panel = ttk.Frame(self.content)
         self.settings_panel = panel
-        panel.transient(self.window)
-        panel.title("ParallelLife settings")
-        panel.geometry("700x430")
-        panel.minsize(620, 380)
-        form = ttk.Frame(panel, padding=12)
-        form.pack(fill="both", expand=True)
+        self.pages["settings"] = panel
+        panel.grid(row=0, column=0, sticky="nsew")
+        ttk.Label(panel, text="Settings", style="Title.TLabel").pack(anchor="w", pady=(0,12))
+        form = ttk.LabelFrame(panel, text="Codex connection", padding=12)
+        form.pack(fill="x", pady=(0,10))
         ttk.Label(form, text="Codex runtime (blank = auto-detect)").pack(anchor="w")
         row = ttk.Frame(form)
         row.pack(fill="x")
         ttk.Entry(row, textvariable=self.codex).pack(side="left", fill="x", expand=True)
         def choose():
-            path = filedialog.askopenfilename(parent=panel, title="Select installed Codex executable")
+            path = filedialog.askopenfilename(parent=self.window, title="Select installed Codex executable")
             if path:
                 self.codex.set(path)
         ttk.Button(row, text="Choose", command=choose).pack(side="left")
@@ -271,7 +418,8 @@ class App:
         ttk.Button(probe_actions, text="Retry connection", command=self.auto_probe).pack(side="left")
         ttk.Button(probe_actions, text="Test image generation", command=self.smoke).pack(side="left", padx=6)
         ttk.Button(probe_actions, text="Copy diagnostic", command=self.copy_diagnostic).pack(side="left")
-        ttk.Separator(form).pack(fill="x", pady=10)
+        form = ttk.LabelFrame(panel, text="Reference photos & privacy", padding=12)
+        form.pack(fill="x", pady=(0,10))
         consent_text = ttk.Label(form, text="", wraplength=600)
         consent_text.pack(anchor="w")
         def consent_status():
@@ -290,7 +438,7 @@ class App:
                     digest = fingerprint(paths)
                     if messagebox.askyesno("Reference consent",
                             "Allow the installed Codex CLI to send these exact reference photos to its online generation service? Changing them requires renewed consent.",
-                            parent=panel, default="no"):
+                            parent=self.window, default="no"):
                         if fingerprint(references(self.root)) != digest:
                             raise ValueError("References changed.")
                         self.save_settings({**self.settings, "referenceConsent":True,"consentFingerprint":digest})
@@ -311,7 +459,8 @@ class App:
         ttk.Button(row, text="Allow / revoke references", command=consent,
                    state="normal" if self.enabled else "disabled").pack(side="left", padx=4)
         consent_status()
-        ttk.Separator(form).pack(fill="x", pady=10)
+        form = ttk.LabelFrame(panel, text="Automatic wallpaper changes", padding=12)
+        form.pack(fill="x", pady=(0,10))
         automatic = tk.BooleanVar(value=self.settings["autoEnabled"])
         interval = tk.StringVar(value=str(self.settings["intervalHours"]))
         daily = tk.StringVar(value=self.settings["dailyTime"])
@@ -344,12 +493,13 @@ class App:
                     except Exception:
                         self.save_settings({**old, "autoEnabled":False})
                     raise
-                panel.destroy()
+                self.show_page("home")
             except Exception:
                 self.alert("Could not save schedule or settings. Review consent and native scheduler availability.")
         ttk.Button(form, text="Save settings", command=save, state=state).pack(anchor="w", pady=8)
         if not self.enabled:
             ttk.Label(form, text="Preview mode: legacy data is read-only.").pack(anchor="w")
+        self.show_page("settings")
 
     def copy_diagnostic(self):
         report = getattr(self, "last_diagnostic", None)
@@ -365,7 +515,7 @@ class App:
         if messagebox.askyesno("Test image generation",
                 "Run one online image test with an abstract synthetic reference? It may use Codex quota. "
                 "No personal photos or wallpaper settings are touched. This does not enable automatic generation.",
-                parent=self.settings_panel, default="no"):
+                parent=self.window, default="no"):
             self.probe(synthetic=True)
 
     def runtime_changed(self, *_):
@@ -478,6 +628,8 @@ class App:
                 except (OSError, ValueError):
                     pass
         self.refresh()
+        if self.current_page == "gallery" and self.gallery_snapshot != self.records:
+            self.gallery()
         self.window.after(750, self.poll)
 
 
@@ -498,11 +650,20 @@ def launch(root: Path, checkout: Path, *, check_ui=False) -> int:
             assert (app.photo.width(), app.photo.height()) == before, "Preview does not cover viewport"
         app.settings_window()
         window.update_idletasks()
+        assert app.current_page == "settings"
+        app.show_page("home")
+        window.update_idletasks()
         assert (app.preview.winfo_width(), app.preview.winfo_height()) == before, "Settings resized preview"
         app.settings_window()
         window.update_idletasks()
         app.gallery()
         window.update_idletasks()
+        assert app.current_page == "gallery"
+        if app.selected:
+            app.zoom()
+            window.update_idletasks()
+            assert app.current_page == "preview"
+        assert not any(isinstance(child, tk.Toplevel) for child in window.winfo_children()), "Unexpected secondary window"
         window.destroy()
         return 0
     window.mainloop()

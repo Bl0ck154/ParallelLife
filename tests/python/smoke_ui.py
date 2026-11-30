@@ -45,7 +45,28 @@ def main():
                 assert calls == [""], calls
                 assert "Signed in with ChatGPT" in app.auth_text.get()
                 app.settings_window()
+                window.update_idletasks()
+                assert app.current_page == "settings"
                 assert "Signed in with ChatGPT" in app.auth_text.get()
+                app.gallery()
+                window.update_idletasks()
+                assert app.current_page == "gallery"
+                app.zoom()
+                window.update_idletasks()
+                assert app.current_page == "preview"
+                app.navigate("home")
+                window.update_idletasks()
+                assert app.current_page == "home"
+                assert not any(isinstance(c, tk.Toplevel) for c in window.winfo_children())
+                window.geometry("800x620")
+                for name in ("gallery", "settings", "home"):
+                    app.navigate(name)
+                    window.update_idletasks()
+                    page = app.pages[name]
+                    assert page.winfo_height() > 0 and page.winfo_width() > 0
+                    assert app.status.winfo_ismapped()
+                    assert all(not other.winfo_ismapped() for key,other in app.pages.items() if key != name)
+                app.settings_window()
                 app.codex.set("alternate")
                 until(lambda: app.auth_report is not None)
                 assert calls == ["", "alternate"], calls

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from uuid import uuid4
 
-from parallellife.ui_model import gallery_image, record_details, references, diagnostic_summary
+from parallellife.ui_model import gallery_image, record_details, references, diagnostic_summary, gallery_sections
 
 
 class UiModelTest(unittest.TestCase):
@@ -27,6 +27,11 @@ class UiModelTest(unittest.TestCase):
         image = folder / record["imageFile"]
         image.write_bytes(b"fixture")
         self.assertEqual(gallery_image(self.root, record), image)
+        sections = gallery_sections(record)
+        self.assertIn("Existing concept", sections["overview"])
+        self.assertNotIn("Existing prompt", sections["overview"])
+        self.assertIn("12.3", sections["generation"])
+        self.assertIn("Existing prompt", sections["prompts"])
         text = record_details(record)
         self.assertIn("Existing prompt", text)
         self.assertIn("not independently verified", text)

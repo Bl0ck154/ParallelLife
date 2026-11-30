@@ -3,19 +3,20 @@ Dim shell, fso, root, launcher, script, command, failed
 Set shell = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 root = fso.GetParentFolderName(WScript.ScriptFullName)
+shell.CurrentDirectory = root
 script = fso.BuildPath(root, "StartPython.pyw")
 launcher = fso.BuildPath(root, ".venv\Scripts\pythonw.exe")
 If fso.FileExists(launcher) Then
     command = Chr(34) & launcher & Chr(34) & " " & Chr(34) & script & Chr(34)
 Else
-    command = "pyw.exe -3 " & Chr(34) & script & Chr(34)
+    command = "pythonw.exe " & Chr(34) & script & Chr(34)
 End If
 On Error Resume Next
 shell.Run command, 0, False
 failed = Err.Number
 Err.Clear
 If failed <> 0 Then
-    shell.Run "pythonw.exe " & Chr(34) & script & Chr(34), 0, False
+    shell.Run "pyw.exe -3 " & Chr(34) & script & Chr(34), 0, False
     failed = Err.Number
 End If
 On Error GoTo 0

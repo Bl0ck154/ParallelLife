@@ -52,3 +52,30 @@ def diagnostic_summary(report: dict, synthetic: bool = False) -> str:
     if report.get("authOk"):
         return "Signed in with ChatGPT, but required CLI capabilities are missing. Copy diagnostic for details."
     return str(report.get("message") or report.get("code") or "Codex diagnostic failed.")[:400]
+
+
+def gallery_sections(record: dict) -> dict[str, str]:
+    from datetime import datetime
+    stamp = datetime.fromisoformat(record["createdUtc"]).astimezone().strftime("%d %b %Y, %H:%M")
+    overview = f'{record["concept"]}\n\nCreated: {stamp}   ·   {record["width"]} × {record["height"]}'
+    if record.get("favorite"):
+        overview += "   ·   Favorite"
+    if record.get("rating"):
+        overview += "   ·   " + record["rating"].capitalize()
+    meta = record.get("generation")
+    if not isinstance(meta, dict):
+        meta = {}
+    fields = []
+    for label, key in (("Creative direction", "creativeMode"), ("Subject prominence", "presenceMode"),
+                       ("Generation time (seconds)", "generationSeconds"), ("Reference photos", "referenceCount")):
+        if meta.get(key) is not None:
+            fields.append(f"{label}: {meta[key]}")
+    if meta.get("displayWidth") and meta.get("displayHeight"):
+        fields.append(f'Display: {meta["displayWidth"]} × {meta["displayHeight"]}')
+    fields.append(f'File: {record["imageFile"]}')
+    if meta.get("directorVersion"):
+        fields.append(f'Director revision: {str(meta["directorVersion"])[:12]}')
+    prompts = "\n\n".join(label + "\n" + str(meta[key]) for label,key in
+        (("Reported image prompt (not independently verified)", "reportedImagePrompt"),
+         ("Creative instructions", "directorPrompt")) if meta.get(key))
+    return {"overview": overview, "generation": "\n".join(fields), "prompts": prompts or "No prompt recorded."}
