@@ -14,3 +14,9 @@ Read PLAN.md, CONTRACT.md and your assigned task before editing. Work from main 
 
 ## Application versions
 - VERSION is the single source of the displayed application version (MAJOR.MINOR.PATCH). Bump it for user-facing releases: patch for fixes, minor for new features, major for incompatible changes. Do not duplicate the version in the UI or change the settings schema solely to bump it. The release tag, when created, must match VERSION.
+
+
+## CI budget and public repository
+- Ordinary Python PRs run only the standard Ubuntu job, with path filtering and cancellation of superseded runs. Run local offline tests before pushing; batch related changes rather than triggering CI per small edit.
+- Dispatch Python portable core (offline) with full=true before merging release/OS-specific changes; Windows/macOS evidence must be from the exact tested head. Screenshots are opt-in. The two retained legacy Windows workflows are manual only.
+- Use only standard GitHub-hosted runners. Never run public PR code on the production server or a privileged self-hosted runner. Keep workflow permissions read-only, do not persist checkout credentials, and use pull_request (not pull_request_target) for untrusted code. Never publish personal data, tokens, private paths or raw diagnostic logs.

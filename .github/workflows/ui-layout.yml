@@ -1,11 +1,11 @@
 name: Windows UI layout regression
 on:
-  pull_request:
-    paths:
-      - "App.ps1"
-      - "Start.cmd"
-      - "Start.vbs"
-      - ".github/workflows/ui-layout.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: legacy-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   layout:
     runs-on: windows-2022
@@ -15,6 +15,8 @@ jobs:
         shell: powershell
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: UI unit tests
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Test-D.ps1
       - name: Construct WinForms with synthetic wallpaper
