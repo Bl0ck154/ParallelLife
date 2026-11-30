@@ -642,10 +642,14 @@ def launch(root: Path, checkout: Path, *, check_ui=False) -> int:
     app = App(window, root, checkout)
     if check_ui:
         window.deiconify()
+        # Windows delivers initial mapping/configure events through the full
+        # event queue, not necessarily through update_idletasks alone.
+        window.update()
         window.update_idletasks()
         app.resize_preview()
         before = (app.preview.winfo_width(), app.preview.winfo_height())
         if app.selected:
+            assert min(before) > 1, f"Preview viewport not laid out: {before}"
             assert app.photo is not None
             assert (app.photo.width(), app.photo.height()) == before, "Preview does not cover viewport"
         app.settings_window()
