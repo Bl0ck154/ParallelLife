@@ -9,7 +9,6 @@ import queue
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -21,7 +20,7 @@ from .activation import active
 from .doctor import diagnose, synthetic_image
 from .state import consent_matches, fingerprint, plain, read_settings
 from .worker import atomic_json, directory, history_at
-from .ui_model import references, gallery_image, record_details
+from .ui_model import references, gallery_image, record_details, diagnostic_summary
 from .schedule import configure, current_plan
 
 
@@ -47,6 +46,12 @@ class App:
         self.probe_queue = queue.SimpleQueue()
         self.checking = False
         self.synthetic_check = False
+        self.auth_report = None
+        self.auth_text = tk.StringVar(value="Codex: checking existing sign-in…")
+        self.test_text = tk.StringVar(value="")
+        self.last_diagnostic = None
+        self.probe_after = None
+        self.recheck_pending = False
         self.records = []
         self.selected = None
         self.photo = None
@@ -84,11 +89,14 @@ class App:
             button = ttk.Button(feedback, text=label, command=lambda r=rating: self.feedback(r))
             button.pack(side="left", padx=(0, 4))
             self.feedback_buttons.append(button)
+        ttk.Label(body, textvariable=self.auth_text, wraplength=620).pack(fill="x", pady=(6, 0))
         self.status = ttk.Label(body, wraplength=800)
         self.status.pack(fill="x", pady=(6, 0))
         self.refresh()
         self.window.after(750, self.poll)
         window.protocol("WM_DELETE_WINDOW", self.close)
+        self.codex.trace_add("write", self.runtime_changed)
+        self.probe_after = window.after_idle(self.auto_probe)
 
     def alert(self, message):
         messagebox.showwarning("ParallelLife", message, parent=self.window)
@@ -254,15 +262,13 @@ class App:
                 self.codex.set(path)
         ttk.Button(row, text="Choose", command=choose).pack(side="left")
         ttk.Button(row, text="Auto", command=lambda: self.codex.set("")).pack(side="left")
-        probe_text = ttk.Label(form, text="Check existing sign-in without generating an image.", wraplength=600)
-        probe_text.pack(anchor="w", pady=6)
-        self.probe_label = probe_text
+        ttk.Label(form, textvariable=self.auth_text, wraplength=600).pack(anchor="w", pady=6)
+        ttk.Label(form, textvariable=self.test_text, wraplength=600).pack(anchor="w")
         probe_actions = ttk.Frame(form)
         probe_actions.pack(fill="x")
-        ttk.Button(probe_actions, text="Check Codex sign-in", command=self.probe).pack(side="left")
+        ttk.Button(probe_actions, text="Retry connection", command=self.auto_probe).pack(side="left")
         ttk.Button(probe_actions, text="Test image generation", command=self.smoke).pack(side="left", padx=6)
         ttk.Button(probe_actions, text="Copy diagnostic", command=self.copy_diagnostic).pack(side="left")
-        self.probe_label.configure(text="Check sign-in first. Test image generation uses a synthetic reference only.")
         ttk.Separator(form).pack(fill="x", pady=10)
         consent_text = ttk.Label(form, text="", wraplength=600)
         consent_text.pack(anchor="w")
@@ -360,19 +366,40 @@ class App:
                 parent=self.settings_panel, default="no"):
             self.probe(synthetic=True)
 
+    def runtime_changed(self, *_):
+        self.auth_report = None
+        self.last_diagnostic = None
+        self.auth_text.set("Codex: checking existing sign-in…")
+        self.test_text.set("")
+        if self.probe_after is not None:
+            self.window.after_cancel(self.probe_after)
+        self.probe_after = self.window.after(450, self.auto_probe)
+
+    def auto_probe(self):
+        if self.probe_after is not None:
+            self.window.after_cancel(self.probe_after)
+            self.probe_after = None
+        if self.checking:
+            self.recheck_pending = True
+            return
+        self.probe()
+
     def probe(self, synthetic=False):
         if self.checking:
             return
         self.checking = True
         self.synthetic_check = synthetic
-        self.probe_label.configure(text="Testing synthetic image delivery…" if synthetic else "Checking local Codex sign-in…")
+        if synthetic:
+            self.test_text.set("Testing synthetic image delivery…")
+        else:
+            self.auth_text.set("Codex: checking existing sign-in…")
         explicit = self.codex.get()
         def work():
             try:
                 result = synthetic_image(explicit, confirmed=True) if synthetic else diagnose(explicit)
             except Exception:
                 result = {"ok": False, "code": "diagnostic_failed"}
-            self.probe_queue.put((synthetic, result))
+            self.probe_queue.put((explicit, synthetic, result))
         threading.Thread(target=work, daemon=True).start()
 
     def start_worker(self, mode, *args):
@@ -414,13 +441,19 @@ class App:
 
     def poll(self):
         try:
-            synthetic, result = self.probe_queue.get_nowait()
+            explicit, synthetic, result = self.probe_queue.get_nowait()
             self.checking = False
             self.synthetic_check = False
-            self.last_diagnostic = result
-            from .ui_model import diagnostic_summary
-            if getattr(self, "probe_label", None) and self.probe_label.winfo_exists():
-                self.probe_label.configure(text=diagnostic_summary(result, synthetic))
+            if explicit == self.codex.get():
+                self.last_diagnostic = result
+                if synthetic:
+                    self.test_text.set(diagnostic_summary(result, True))
+                else:
+                    self.auth_report = result
+                    self.auth_text.set("Codex: " + diagnostic_summary(result))
+            if self.recheck_pending:
+                self.recheck_pending = False
+                self.auto_probe()
         except queue.Empty:
             pass
         except tk.TclError:

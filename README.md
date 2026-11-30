@@ -2,7 +2,7 @@
 
 One Python desktop application for personalized AI wallpapers on Windows, macOS and Linux (GNOME). It uses the official installed Codex CLI and its existing ChatGPT sign-in, not an API key or a second account.
 
-**Status: 0.2.0 Python preview.** The shared interface, gallery, authentication diagnostics and synthetic image test are available. The personal generation worker and automatic scheduling are implemented but still disabled pending native image/file isolation and local cutover acceptance. See [migration and acceptance](docs/python-migration.md). No claim of production readiness.
+**Status: Python preview.** The shared interface, gallery, authentication diagnostics and synthetic image test are available. The personal generation worker and automatic scheduling are implemented but still disabled pending native image/file isolation and local cutover acceptance. See [migration and acceptance](docs/python-migration.md). No claim of production readiness.
 
 ## Run the application
 
@@ -21,7 +21,7 @@ The UI reads the existing gallery and provides a full-window proportional wallpa
 
 ## Check Codex
 
-Open Settings and select **Check Codex sign-in**. Automatic discovery checks the installed desktop runtime and standalone CLI; a manual selection is optional. Codex Desktop does not need to be open. The **Copy diagnostic** button copies a sanitized report, not credentials.
+ParallelLife automatically checks existing Codex sign-in in the background when launched and when the runtime selection changes. The main window shows the result. Codex Desktop does not need to be open. Settings offers **Retry connection** only for troubleshooting and **Copy diagnostic** for a sanitized report, not credentials.
 
 **Test image generation** is an explicit online diagnostic using a temporary synthetic reference. It may use quota. It never uses personal photos or applies wallpaper. A successful result establishes image delivery, not file isolation. Until the remaining acceptance gate is resolved, the regular Generate and schedule controls remain disabled.
 
