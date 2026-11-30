@@ -159,14 +159,14 @@ class App:
         self.update_link.pack(side="right")
         self.navigate("home")
         self.refresh()
-        self.window.after(750, self.poll)
+        self.poll_after = self.window.after(750, self.poll)
         window.protocol("WM_DELETE_WINDOW", self.close)
         self.codex.trace_add("write", self.runtime_changed)
         self.probe_after = window.after_idle(self.auto_probe)
         window.bind_all("<ButtonPress>", self.note_interaction, add="+")
         window.bind_all("<KeyPress>", self.note_interaction, add="+")
-        window.after(100, self.check_updates)
-        window.after(3600000, self.periodic_updates)
+        self.startup_update_after = window.after(100, self.check_updates)
+        self.periodic_update_after = window.after(3600000, self.periodic_updates)
 
     def alert(self, message):
         messagebox.showwarning("ParallelLife", message, parent=self.window)
@@ -181,6 +181,16 @@ class App:
         if self.cancel_pending and self.process and self.process.poll() is None:
             self.alert("Cancellation is still being delivered.")
             return
+        self.destroy()
+
+    def destroy(self):
+        for name in ("probe_after", "poll_after", "startup_update_after", "periodic_update_after"):
+            callback = getattr(self, name, None)
+            if callback is not None:
+                try:
+                    self.window.after_cancel(callback)
+                except tk.TclError:
+                    pass
         self.window.destroy()
 
     def refresh(self):
@@ -297,7 +307,6 @@ class App:
                 canvas.create_text(w//2, h//2, text="Preview unavailable", fill="white")
         canvas.bind("<Configure>", resize)
         self.show_page("preview")
-        canvas.after_idle(resize)
 
     def gallery(self):
         if "gallery" in self.pages and self.gallery_snapshot == self.records:
@@ -613,7 +622,7 @@ class App:
 
     def periodic_updates(self):
         self.check_updates()
-        self.window.after(3600000, self.periodic_updates)
+        self.periodic_update_after = self.window.after(3600000, self.periodic_updates)
 
     def note_interaction(self, _event):
         self.last_interaction = time.monotonic()
@@ -690,7 +699,7 @@ class App:
             except (OSError, ValueError):
                 self.update_text.set("Update installed. Close and reopen ParallelLife.")
             else:
-                self.window.destroy()
+                self.destroy()
                 return True
         return False
 
@@ -833,7 +842,7 @@ class App:
             self.install_update()
         if self.current_page == "gallery" and self.gallery_snapshot != self.records:
             self.gallery()
-        self.window.after(750, self.poll)
+        self.poll_after = self.window.after(750, self.poll)
 
 
 def launch(root: Path, checkout: Path, *, check_ui=False) -> int:
@@ -871,7 +880,7 @@ def launch(root: Path, checkout: Path, *, check_ui=False) -> int:
             window.update_idletasks()
             assert app.current_page == "preview"
         assert not any(isinstance(child, tk.Toplevel) for child in window.winfo_children()), "Unexpected secondary window"
-        window.destroy()
+        app.destroy()
         return 0
     window.mainloop()
     return 0

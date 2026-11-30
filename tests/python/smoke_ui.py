@@ -55,7 +55,7 @@ def main():
                 app.navigate("updates")
                 window.update_idletasks()
                 assert app.current_page == "updates"
-                assert app.update_buttons[1].cget("state") == "normal"
+                assert str(app.update_buttons[1].cget("state")) == "normal"
                 assert "Signed in with ChatGPT" in app.auth_text.get()
                 # Capture synthetic screens on the virtual display for visual QA.
                 capture_dir = os.environ.get("PARALLELLIFE_UI_SCREENSHOTS")
@@ -118,7 +118,7 @@ def main():
                     install.assert_called_once()
                     restart.assert_called_once_with(checkout, root)
             finally:
-                window.destroy()
+                app.destroy()
         after = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
         assert before == after, "Preview unexpectedly wrote local data"
 
