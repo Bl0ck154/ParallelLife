@@ -1,0 +1,35 @@
+name: Windows UI layout regression
+on:
+  pull_request:
+    paths:
+      - "App.ps1"
+      - "Start.cmd"
+      - "Start.vbs"
+      - ".github/workflows/ui-layout.yml"
+jobs:
+  layout:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - name: UI unit tests
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Test-D.ps1
+      - name: Construct WinForms with synthetic wallpaper
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $root = Join-Path $env:RUNNER_TEMP 'ParallelLife layout smoke'
+          $dir = Join-Path $root 'wallpapers'
+          [void][IO.Directory]::CreateDirectory($dir)
+          $id = [guid]::NewGuid().ToString()
+          $bitmap = [Drawing.Bitmap]::new(1920,1080)
+          $graphics = [Drawing.Graphics]::FromImage($bitmap)
+          try {
+            $graphics.Clear([Drawing.Color]::CornflowerBlue)
+            $bitmap.Save((Join-Path $dir ($id+'.png')),[Drawing.Imaging.ImageFormat]::Png)
+          } finally { $graphics.Dispose(); $bitmap.Dispose() }
+          $record = @{id=$id;createdUtc='2026-11-29T00:00:00Z';concept='Synthetic preview';imageFile=($id+'.png');favorite=$false;rating=$null;width=1920;height=1080}
+          [IO.File]::WriteAllText((Join-Path $root 'history.json'),(ConvertTo-Json -InputObject @($record)))
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File App.ps1 -DataRoot $root -CheckUi

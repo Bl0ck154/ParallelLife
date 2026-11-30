@@ -15,7 +15,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from uuid import uuid4
 
-from PIL import Image, ImageTk
+from PIL import Image, ImageTk, ImageOps
 
 from .activation import active
 from .runtime import RuntimeError, select_runtime
@@ -50,6 +50,8 @@ class App:
         self.selected = None
         self.photo = None
         self.loaded_path = None
+        self.settings_panel = None
+        self.preview_key = None
         self.settings = read_settings(root)
         self.codex = tk.StringVar(value=self.settings["codexPath"])
         version = (checkout / "VERSION").read_text().strip()
@@ -58,12 +60,13 @@ class App:
         window.minsize(680, 500)
         body = ttk.Frame(window, padding=12)
         body.pack(fill="both", expand=True)
-        self.preview = tk.Label(body, bg="#202020", fg="#e8e8e8", text="No wallpaper generated yet.")
+        self.preview = tk.Canvas(body, bg="#202020", highlightthickness=0, bd=0, width=1, height=1, cursor="hand2")
         self.preview.pack(fill="both", expand=True)
         self.preview.bind("<Configure>", self.resize_preview)
         self.preview.bind("<Button-1>", lambda _: self.zoom())
-        self.concept = ttk.Label(body, wraplength=800)
+        self.concept = ttk.Label(body, wraplength=620)
         self.concept.pack(fill="x", pady=(8, 4))
+        self.concept.bind("<Configure>", lambda e: self.concept.configure(wraplength=max(1,e.width)))
         actions = ttk.Frame(body)
         actions.pack(fill="x", pady=4)
         self.generate_button = ttk.Button(actions, text="Generate", command=self.start_generation)
@@ -99,7 +102,8 @@ class App:
         try:
             self.records = history_at(self.root)
             self.selected = self.records[0] if self.records else None
-            self.concept.configure(text=self.selected["concept"] if self.selected else "No wallpaper generated yet.")
+            concept = self.selected["concept"] if self.selected else "No wallpaper generated yet."
+            self.concept.configure(text=concept[:190].rstrip() + ("…" if len(concept) > 190 else ""))
             path = gallery_image(self.root, self.selected) if self.selected else None
             if path != self.loaded_path:
                 self.loaded_path = path
@@ -122,18 +126,27 @@ class App:
             button.configure(state="normal" if self.enabled and self.selected and not busy else "disabled")
 
     def resize_preview(self, _=None):
+        w, h = self.preview.winfo_width(), self.preview.winfo_height()
+        if w <= 1 or h <= 1:
+            return
+        key = (self.loaded_path, w, h)
+        if key == self.preview_key:
+            return
+        self.preview_key = key
+        self.preview.delete("all")
+        self.photo = None
         if not self.loaded_path:
-            self.preview.configure(image="", text="No wallpaper generated yet.")
-            self.photo = None
+            self.preview.create_text(w // 2, h // 2, text="No wallpaper generated yet.", fill="#e8e8e8")
             return
         try:
+            # Cover is a display-only center crop; the gallery/full preview
+            # continues to use the original uncropped wallpaper.
             with Image.open(self.loaded_path) as image:
-                image.thumbnail((max(1, self.preview.winfo_width()), max(1, self.preview.winfo_height())))
-                self.photo = ImageTk.PhotoImage(image)
-            self.preview.configure(image=self.photo, text="")
+                with ImageOps.fit(image.convert("RGB"), (w, h), method=Image.Resampling.LANCZOS) as fitted:
+                    self.photo = ImageTk.PhotoImage(fitted)
+            self.preview.create_image(0, 0, image=self.photo, anchor="nw")
         except (OSError, ValueError):
-            self.preview.configure(image="", text="Wallpaper preview unavailable.")
-            self.photo = None
+            self.preview.create_text(w // 2, h // 2, text="Wallpaper preview unavailable.", fill="#e8e8e8")
 
     def zoom(self, record=None):
         record = record or self.selected
@@ -215,7 +228,13 @@ class App:
         self.settings = values
 
     def settings_window(self):
+        if self.settings_panel is not None and self.settings_panel.winfo_exists():
+            self.settings_panel.lift()
+            self.settings_panel.focus_set()
+            return
         panel = tk.Toplevel(self.window)
+        self.settings_panel = panel
+        panel.transient(self.window)
         panel.title("ParallelLife settings")
         panel.geometry("660x390")
         form = ttk.Frame(panel, padding=12)
@@ -408,7 +427,18 @@ def launch(root: Path, checkout: Path, *, check_ui=False) -> int:
         window.withdraw()
     app = App(window, root, checkout)
     if check_ui:
+        window.deiconify()
+        window.update_idletasks()
+        app.resize_preview()
+        before = (app.preview.winfo_width(), app.preview.winfo_height())
+        if app.selected:
+            assert app.photo is not None
+            assert (app.photo.width(), app.photo.height()) == before, "Preview does not cover viewport"
         app.settings_window()
+        window.update_idletasks()
+        assert (app.preview.winfo_width(), app.preview.winfo_height()) == before, "Settings resized preview"
+        app.settings_window()
+        window.update_idletasks()
         app.gallery()
         window.update_idletasks()
         window.destroy()
