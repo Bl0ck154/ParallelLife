@@ -38,3 +38,17 @@ def record_details(record: dict) -> str:
     return "\n\n".join(str(v) for v in fields if v)
 
 
+
+
+def diagnostic_summary(report: dict, synthetic: bool = False) -> str:
+    if report.get("ok"):
+        if synthetic:
+            size = report.get("imageSize", [])
+            if len(size) == 2:
+                return f"Synthetic image received: {size[0]} × {size[1]}. File isolation is not yet verified."
+            return "Synthetic image test passed. File isolation is not yet verified."
+        selected = report.get("selected", {})
+        return f"Signed in with ChatGPT · {selected.get('version', '')} · {selected.get('store', '')}"
+    if report.get("authOk"):
+        return "Signed in with ChatGPT, but required CLI capabilities are missing. Copy diagnostic for details."
+    return str(report.get("message") or report.get("code") or "Codex diagnostic failed.")[:400]

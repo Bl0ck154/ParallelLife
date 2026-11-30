@@ -159,8 +159,11 @@ class BridgeTest(unittest.TestCase):
         self.assertIn('default_permissions="parallel_life"', args)
         self.assertIn("--ignore-user-config", args)
         self.assertNotIn("danger-full-access", args)
-        self.assertIn("referenced_image_paths", prompt)
-        self.assertIn(json.dumps(str(self.ref), ensure_ascii=False), prompt)
+        self.assertIn("num_last_images_to_include=1", prompt)
+        self.assertIn("Leave referenced_image_paths unset", prompt)
+        self.assertNotIn(str(self.ref), prompt)
+        self.assertEqual(args[args.index("--image")+1], self.ref.name)
+        self.assertIn("--ephemeral", args)
         self.assertEqual(thread_id(self.line), self.id)
         with self.assertRaises(GenerationError):
             thread_id(b'{"type":"thread.started","thread_id":"../outside"}')

@@ -55,6 +55,12 @@ python -m parallellife smoke-codex --confirm-quota
 
 This creates a temporary geometric PNG and invokes the restricted native protocol once. It does not read the user's reference folder, install wallpaper, or enable the Python worker. It may consume existing Codex quota. A successful result verifies native artifact delivery only, not unrelated-file denial. The original generated image remains in Codex's own artifact storage. Do not send auth.json, raw CLI logs, or tokens. The JSON report is sufficient for initial troubleshooting. A real per-platform sandbox denial test and legacy scheduler cutover are still required before activation (#6).
 
+## Package 6 — Python becomes the default launcher
+
+Version 0.2.0 is a **preview**, not a production-ready release. The normal Windows Start.vbs / Start.cmd launch Python (without a persistent console); python -m parallellife with no arguments opens the same UI on other operating systems. StartLegacy.vbs is an explicit temporary rollback only. The GUI provides non-generating sign-in diagnostics, copyable sanitized reports and an opt-in synthetic image attempt. Existing data remains read-only in preview.
+
+The official tagged Codex native image tool supports `num_last_images_to_include` (1–5): [source](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/ext/image-generation/src/tool.rs). The bridge uses a fresh ephemeral session, attaches only the consented staged references via CLI --image, and requests that count rather than handing local filesystem paths to the model. This reduces the legitimate need for file reads; it does not prove that the tool cannot request arbitrary paths. The restrictive permission profile and personal-generation gate remain binding.
+
 ## Remaining migration packages (issue #19)
 
 1. Verify native Codex capability and strict per-job read isolation on real owner-approved synthetic fixtures (issue #6), then wire the existing official runtime selection into the tested native protocol. Never weaken the sandbox to unblock the port.

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from uuid import uuid4
 
-from parallellife.ui_model import gallery_image, record_details, references
+from parallellife.ui_model import gallery_image, record_details, references, diagnostic_summary
 
 
 class UiModelTest(unittest.TestCase):
@@ -34,6 +34,11 @@ class UiModelTest(unittest.TestCase):
         self.assertIn("12.3 s", text)
         with self.assertRaises(ValueError):
             gallery_image(self.root, {**record, "imageFile":"../outside.jpg"})
+
+    def test_diagnostic_summary_does_not_claim_isolation(self):
+        self.assertIn("File isolation is not yet verified", diagnostic_summary({"ok": True,"imageSize":[160,90]}, True))
+        self.assertIn("Signed in with ChatGPT", diagnostic_summary({"ok":True,"selected":{"version":"0.163.0","store":"auto"}}))
+        self.assertIn("missing", diagnostic_summary({"ok":False,"authOk":True}))
 
     def test_reference_list_read_only_and_worker_gate(self):
         self.assertEqual(references(self.root), [])
