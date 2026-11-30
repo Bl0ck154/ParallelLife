@@ -1,4 +1,4 @@
 @echo off
 setlocal DisableDelayedExpansion
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0App.ps1"
-exit /b %errorlevel%
+start "" "%SystemRoot%\System32\wscript.exe" "%~dp0Start.vbs"
+exit /b

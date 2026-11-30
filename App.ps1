@@ -129,6 +129,7 @@ function Start-PLWorker([string]$Root, [string]$Mode, [guid]$Id, [string]$Rating
     $info.Arguments = New-PLWorkerArguments $path $Root $Mode $Id $Rating
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
+    $info.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
     return [Diagnostics.Process]::Start($info)
 }
 function Request-PLCancel([string]$Root, [guid]$JobId) {
@@ -278,7 +279,7 @@ function Show-PLGallery([string]$Root,$Owner,[switch]$CheckOnly) {
     $details.AccessibleName = 'Generation details and prompts'
     $right.Controls.Add($details,0,1)
     $buttons = New-Object Windows.Forms.FlowLayoutPanel
-    $buttons.Dock = 'Fill'; $buttons.WrapContents = $false; $buttons.AutoScroll = $true
+    $buttons.Dock = 'Fill'; $buttons.WrapContents = $true; $buttons.AutoScroll = $false
     $right.Controls.Add($buttons,0,2)
     $copy = New-Object Windows.Forms.Button; $copy.Text = 'Copy details'; $copy.AutoSize = $true
     $save = New-Object Windows.Forms.Button; $save.Text = 'Save copy'; $save.AutoSize = $true
@@ -467,8 +468,8 @@ try {
         if ($CheckUi) { throw }
         # A missing/damaged optional icon must not stop generation.
     }
-    $form.ClientSize = New-Object Drawing.Size(780, 610)
-    $form.MinimumSize = New-Object Drawing.Size(680, 520)
+    $form.ClientSize = New-Object Drawing.Size(860, 630)
+    $form.MinimumSize = New-Object Drawing.Size(720, 540)
     $form.BackColor = [Drawing.SystemColors]::Control
     $form.Font = New-Object Drawing.Font('Segoe UI',10)
     $form.StartPosition = 'CenterScreen'
@@ -477,18 +478,33 @@ try {
     $layout.Dock = 'Fill'
     $layout.Padding = New-Object Windows.Forms.Padding(16)
     $layout.ColumnCount = 1
-    $layout.RowCount = 8
+    $layout.RowCount = 5
     [void]$layout.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent',100)))
     [void]$layout.RowStyles.Add((New-Object Windows.Forms.RowStyle('Percent',100)))
-    foreach ($height in @(48,46,42,0,0,0,54)) {
-        [void]$layout.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',$height)))
-    }
+    [void]$layout.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',48)))
+    foreach ($i in 1..2) { [void]$layout.RowStyles.Add((New-Object Windows.Forms.RowStyle('AutoSize'))) }
+    [void]$layout.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',48)))
     $form.Controls.Add($layout)
     $preview = New-Object Windows.Forms.PictureBox
     $preview.Dock = 'Fill'
     $preview.SizeMode = 'Zoom'
     $preview.BackColor = [Drawing.Color]::FromArgb(30,30,30)
-    $preview.AccessibleName = 'Last successfully applied wallpaper; click to enlarge'
+    # Cover the preview viewport without stretching or changing the stored image.
+    # The full image is still available through Preview.
+    $preview.Add_Paint({
+        param($sender,$eventArgs)
+        if ($null -eq $sender.Image -or $sender.ClientSize.Width -le 0 -or $sender.ClientSize.Height -le 0) { return }
+        $iw = [double]$sender.Image.Width; $ih = [double]$sender.Image.Height
+        $w = [double]$sender.ClientSize.Width; $h = [double]$sender.ClientSize.Height
+        $scale = [Math]::Max($w / $iw, $h / $ih)
+        $sw = $w / $scale; $sh = $h / $scale
+        $source = [Drawing.RectangleF]::new([single](($iw-$sw)/2),[single](($ih-$sh)/2),[single]$sw,[single]$sh)
+        $dest = [Drawing.RectangleF]::new(0,0,[single]$w,[single]$h)
+        $eventArgs.Graphics.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $eventArgs.Graphics.DrawImage($sender.Image,$dest,$source,[Drawing.GraphicsUnit]::Pixel)
+    })
+    $preview.Add_Resize({ param($sender,$eventArgs) $sender.Invalidate() })
+    $preview.AccessibleName = 'Last successfully applied wallpaper; click to see the full image'
     $preview.Cursor = [Windows.Forms.Cursors]::Hand
     $layout.Controls.Add($preview,0,0)
     $concept = New-Object Windows.Forms.Label
@@ -498,12 +514,15 @@ try {
     $concept.Text = 'No wallpaper generated yet.'
     $layout.Controls.Add($concept,0,1)
 
-    function New-PLRow([int]$Index) {
+    function New-PLRow([int]$Index,$Parent = $layout) {
         $row = New-Object Windows.Forms.FlowLayoutPanel
         $row.Dock = 'Fill'
-        $row.WrapContents = $false
-        $row.AutoScroll = $true
-        $layout.Controls.Add($row,0,$Index)
+        $row.WrapContents = $true
+        $row.AutoScroll = $false
+        $row.AutoSize = $true
+        $row.AutoSizeMode = 'GrowAndShrink'
+        $row.Margin = New-Object Windows.Forms.Padding(0,3,0,3)
+        $Parent.Controls.Add($row,0,$Index)
         return $row
     }
     function Add-PLButton($Row,[string]$Text,[int]$Width) {
@@ -525,7 +544,7 @@ try {
     Set-PLButtonStyle $generate -Primary
     $openGallery = Add-PLButton $actions 'Gallery' 95
     $zoomCurrent = Add-PLButton $actions 'Preview' 95
-    $toggleSettings = Add-PLButton $actions 'Settings +' 110
+    $toggleSettings = Add-PLButton $actions 'Settings' 110
     $cancel = Add-PLButton $actions 'Cancel' 82
     $cancel.Visible = $false
     $zoomCurrent.Enabled = $false
@@ -537,11 +556,30 @@ try {
     $clear = Add-PLButton $feedbackRow 'Clear rating' 100
     $favorite = Add-PLButton $feedbackRow 'Favorite' 100
     $ratingLabel = Add-PLLabel $feedbackRow ''
-    $consentRow = New-PLRow 4
+    # Settings is an owned window, not a row that steals the preview's height.
+    $settingsForm = New-Object Windows.Forms.Form
+    $settingsForm.Text = 'ParallelLife settings'
+    $settingsForm.StartPosition = 'CenterParent'
+    $settingsForm.ShowInTaskbar = $false
+    $settingsForm.Font = $form.Font
+    $settingsForm.Icon = $form.Icon
+    $settingsForm.AutoScaleMode = 'Dpi'
+    $settingsForm.ClientSize = New-Object Drawing.Size(700,300)
+    $settingsForm.MinimumSize = New-Object Drawing.Size(600,280)
+    $settingsLayout = New-Object Windows.Forms.TableLayoutPanel
+    $settingsLayout.Dock = 'Fill'
+    $settingsLayout.Padding = New-Object Windows.Forms.Padding(16)
+    $settingsLayout.ColumnCount = 1
+    $settingsLayout.RowCount = 4
+    [void]$settingsLayout.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent',100)))
+    foreach ($i in 0..2) { [void]$settingsLayout.RowStyles.Add((New-Object Windows.Forms.RowStyle('AutoSize'))) }
+    [void]$settingsLayout.RowStyles.Add((New-Object Windows.Forms.RowStyle('Percent',100)))
+    $settingsForm.Controls.Add($settingsLayout)
+    $consentRow = New-PLRow 0 $settingsLayout
     $openRefs = Add-PLButton $consentRow 'References' 105
     $consent = Add-PLButton $consentRow 'Allow references' 150
     $consentLabel = Add-PLLabel $consentRow 'Consent required.'
-    $scheduleRow = New-PLRow 5
+    $scheduleRow = New-PLRow 1 $settingsLayout
     $auto = New-Object Windows.Forms.CheckBox
     $auto.Text = 'Automatic'; $auto.AutoSize = $true
     $auto.Margin = New-Object Windows.Forms.Padding(3,8,3,3)
@@ -559,7 +597,7 @@ try {
     $time.AccessibleName = 'Daily local time HH:mm'
     $scheduleRow.Controls.Add($time)
     $saveSchedule = Add-PLButton $scheduleRow 'Save schedule' 115
-    $codexRow = New-PLRow 6
+    $codexRow = New-PLRow 2 $settingsLayout
     $chooseCodex = Add-PLButton $codexRow 'Choose Codex' 120
     $resetCodex = Add-PLButton $codexRow 'Use PATH' 85
     $codexLabel = Add-PLLabel $codexRow 'Codex: auto-detect'
@@ -567,20 +605,26 @@ try {
     $status.Dock = 'Fill'
     $status.Text = 'Ready.'
     $status.Padding = New-Object Windows.Forms.Padding(3,3,3,0)
-    $layout.Controls.Add($status,0,7)
+    $layout.Controls.Add($status,0,4)
+    $settingsForm.Add_FormClosing({
+        param($sender,$eventArgs)
+        if ($eventArgs.CloseReason -eq [Windows.Forms.CloseReason]::UserClosing) {
+            $eventArgs.Cancel = $true
+            $settingsForm.Hide()
+        }
+    })
     function Set-PLSettingsExpanded([bool]$Expanded) {
-        $layout.SuspendLayout()
-        try {
-            # Keep the three existing settings rows and their handlers alive.
-            # Only layout height and visibility change.
-            $height = if ($Expanded) { [math]::Max(44,$generate.Height + 10) } else { 0 }
-            for ($i=4; $i -le 6; $i++) { $layout.RowStyles[$i].Height = $height }
-            foreach ($row in @($consentRow,$scheduleRow,$codexRow)) { $row.Visible = $Expanded }
-            $toggleSettings.Text = if ($Expanded) { 'Settings -' } else { 'Settings +' }
-        } finally { $layout.ResumeLayout($true) }
+        if ($Expanded) {
+            if (-not $settingsForm.Visible) { $settingsForm.Show($form) }
+            $settingsForm.Activate()
+        } else { $settingsForm.Hide() }
     }
-    Set-PLSettingsExpanded $false
-    $toggleSettings.Add_Click({ Set-PLSettingsExpanded ($layout.RowStyles[4].Height -eq 0) })
+    $toggleSettings.Add_Click({ Set-PLSettingsExpanded (-not $settingsForm.Visible) })
+    $form.Add_Shown({
+        if (-not (Test-PLConsent $settings $script:plFingerprint) -or $codexLabel.Text -like 'Codex not found*') {
+            if (-not $CheckUi) { Set-PLSettingsExpanded $true }
+        }
+    })
 
     function Show-PLError([string]$Message) {
         [void][Windows.Forms.MessageBox]::Show($form,$Message,'ParallelLife','OK','Warning')
@@ -826,7 +870,6 @@ try {
         $timer.Stop()
     })
     Update-PLConsent
-    if (-not (Test-PLConsent $settings $script:plFingerprint) -or $codexLabel.Text -like 'Codex not found*') { Set-PLSettingsExpanded $true }
     Refresh-PLUI
     $timer.Start()
     try {
@@ -835,17 +878,45 @@ try {
             $form.PerformLayout()
             if ($version -eq 'dev' -or $form.Text -ne ('ParallelLife v' + $version) -or $null -eq $appIcon -or $form.Icon.Handle -ne $appIcon.Handle) { throw 'Application version or icon missing.' }
             Write-Output ('Application title and custom icon PASS: ' + $form.Text)
-            if ($generate.Text -ne 'Generate' -or $layout.Controls.Count -ne 8) { throw 'Unexpected form structure.' }
+            if ($generate.Text -ne 'Generate' -or $layout.Controls.Count -ne 5) { throw 'Unexpected form structure.' }
             $timer.Stop()
             $form.Show(); [Windows.Forms.Application]::DoEvents()
             Set-PLSettingsExpanded $false
-            if ($layout.RowStyles[4].Height -ne 0) { throw 'Settings did not collapse.' }
+            $before = $preview.Bounds
             $toggleSettings.PerformClick()
-            if ($layout.RowStyles[4].Height -le 0 -or -not $consentRow.Visible) { throw 'Settings did not expand.' }
-            $toggleSettings.PerformClick()
-            if ($layout.RowStyles[4].Height -ne 0 -or $consentRow.Visible) { throw 'Settings did not collapse via click.' }
+            [Windows.Forms.Application]::DoEvents()
+            if (-not $settingsForm.Visible -or -not $consentRow.Visible) { throw 'Settings did not open.' }
+            if ($preview.Bounds -ne $before) { throw 'Settings resized the wallpaper preview.' }
+            foreach ($row in @($actions,$feedbackRow,$consentRow,$scheduleRow,$codexRow)) {
+                if ($row.AutoScroll -or $row.VerticalScroll.Visible -or $row.HorizontalScroll.Visible) { throw 'Unexpected action-row scrollbar.' }
+            }
+            Set-PLSettingsExpanded $false
+            [Windows.Forms.Application]::DoEvents()
+            if ($settingsForm.Visible) { throw 'Settings did not close.' }
+            if ($preview.Bounds -ne $before) { throw 'Preview changed after closing settings.' }
+            # At the smallest supported window all main actions must remain visible.
+            $form.Size = $form.MinimumSize
+            $form.PerformLayout()
+            [Windows.Forms.Application]::DoEvents()
+            foreach ($row in @($actions,$feedbackRow)) {
+                foreach ($control in $row.Controls) {
+                    if ($control.Visible -and ($control.Bottom -gt $row.ClientSize.Height -or $control.Right -gt $row.ClientSize.Width)) {
+                        throw 'An action is clipped at the minimum window size.'
+                    }
+                }
+            }
             if ($preview.Image) {
                 if (-not $zoomCurrent.Enabled) { throw 'Preview button not enabled.' }
+                if ($concept.Text -eq 'Synthetic preview') {
+                    $render = [Drawing.Bitmap]::new($preview.Width,$preview.Height)
+                    try {
+                        $preview.DrawToBitmap($render,[Drawing.Rectangle]::new(0,0,$render.Width,$render.Height))
+                        foreach ($point in @([Drawing.Point]::new(2,2),[Drawing.Point]::new(($render.Width-3),($render.Height-3)))) {
+                            $pixel = $render.GetPixel($point.X,$point.Y)
+                            if ($pixel.B -lt 180 -or $pixel.R -lt 60) { throw 'Preview contains letterbox bars instead of filling the viewport.' }
+                        }
+                    } finally { $render.Dispose() }
+                }
                 Show-PLImagePreview $preview.Image $form -CheckOnly
             }
             Show-PLGallery $DataRoot $form -CheckOnly
@@ -856,6 +927,7 @@ try {
         if ($preview.Image) { $preview.Image.Dispose() }
         if ($script:plManual) { $script:plManual.Dispose() }
         if ($script:plFeedback) { $script:plFeedback.Dispose() }
+        $settingsForm.Dispose()
         $form.Dispose()
     }
 } catch {
