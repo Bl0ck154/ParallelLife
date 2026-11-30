@@ -52,7 +52,7 @@ class App:
         self.update_text = tk.StringVar(value="Checking for updates…")
         self.update_summary = tk.StringVar(value="Checking for updates…")
         self.last_interaction = time.monotonic()
-        self.auto_update = tk.BooleanVar(value=False)
+        self.auto_update = tk.BooleanVar(value=True)
         self.update_buttons = []
         self.job_id = None
         self.cancel_pending = False
@@ -837,7 +837,7 @@ class App:
                     pass
         self.refresh()
         if (self.update_result and self.update_result.state == "available" and
-                self.auto_update.get() and not self.update_busy and self.update_idle()
+                self.update_result.automatic is True and self.auto_update.get() and not self.update_busy and self.update_idle()
                 and self.current_page == "home" and time.monotonic() - self.last_interaction >= 10):
             self.install_update()
         if self.current_page == "gallery" and self.gallery_snapshot != self.records:

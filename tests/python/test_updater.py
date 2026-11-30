@@ -70,7 +70,7 @@ class UpdaterTest(unittest.TestCase):
         self.assertEqual((self.clone / "VERSION").read_text().strip(), "0.3.0")
 
     def test_dependencies_and_auto_preference(self):
-        self.assertFalse(updater.auto_preference(self.clone))
+        self.assertTrue(updater.auto_preference(self.clone))
         updater.set_auto(self.clone, True, self.run)
         self.assertTrue(updater.auto_preference(self.clone))
         (self.remote / "requirements.txt").write_text("Pillow\nnew-fixture-package\n")
@@ -81,6 +81,19 @@ class UpdaterTest(unittest.TestCase):
         self.assertEqual(updater.install(self.clone, result, self.run).state, "unavailable")
         updater.set_auto(self.clone, False, self.run)
         self.assertFalse(updater.auto_preference(self.clone))
+
+    def test_default_and_explicit_disable_persist_across_checks(self):
+        self.assertTrue(updater.check(self.clone, self.run).automatic)
+        self.advance()
+        self.assertTrue(updater.check(self.clone, self.run).automatic)
+        updater.set_auto(self.clone, False, self.run)
+        self.assertFalse(updater.check(self.clone, self.run).automatic)
+        self.advance("0.3.2")
+        self.assertFalse(updater.check(self.clone, self.run).automatic)
+        updater.git(self.clone, "config", "--local", "--unset", "parallellife.autoupdate")
+        self.assertTrue(updater.check(self.clone, self.run).automatic)
+        updater.git(self.clone, "config", "--local", "parallellife.autoupdate", "invalid")
+        self.assertFalse(updater.check(self.clone, self.run).automatic)
 
     def test_busy_worker_refuses_install(self):
         self.advance()
