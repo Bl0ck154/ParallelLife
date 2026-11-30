@@ -40,8 +40,10 @@ class ProcessTest(unittest.TestCase):
             script = root / "StartPython.pyw"
             script.write_text(
                 "import ctypes, sys\nfrom pathlib import Path\n"
-                "Path(__file__).with_name('result.txt').write_text("
-                "str(int(bool(ctypes.windll.kernel32.GetConsoleWindow()))) + '|' + sys.executable)\n",
+                "p=Path(__file__).with_name('result.tmp')\n"
+                "p.write_text("
+                "str(int(bool(ctypes.windll.kernel32.GetConsoleWindow()))) + '|' + sys.executable)\n"
+                "p.replace(p.with_name('result.txt'))\n",
                 encoding="utf-8")
             subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(root / ".venv")],
                            timeout=40, check=True, **hidden_process_options())
@@ -58,6 +60,28 @@ class ProcessTest(unittest.TestCase):
             self.assertEqual(Path(executable).name.lower(), "pythonw.exe")
             self.assertEqual(windowless_python(root / ".venv" / "Scripts" / "python.exe"),
                              root / ".venv" / "Scripts" / "pythonw.exe")
+            result.unlink()
+            # pythonw is detached by design. On Windows the result can appear
+            # just before the interpreter releases its executable file handle.
+            for attempt in range(100):
+                try:
+                    shutil.rmtree(root / ".venv")
+                    break
+                except PermissionError:
+                    if attempt == 99:
+                        raise
+                    time.sleep(.05)
+            env = dict(os.environ)
+            env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env["PATH"]
+            subprocess.run([str(host), str(root / "Start.vbs")], env=env, timeout=10,
+                           check=True, **hidden_process_options())
+            deadline = time.monotonic() + 10
+            while not result.exists() and time.monotonic() < deadline:
+                time.sleep(.05)
+            self.assertTrue(result.exists(), "GUI launcher without a venv did not start")
+            console, executable = result.read_text().split("|", 1)
+            self.assertEqual(console, "0")
+            self.assertEqual(Path(executable).name.lower(), "pythonw.exe")
 
 
 if __name__ == "__main__":

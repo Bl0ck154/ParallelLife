@@ -1,11 +1,19 @@
 """Console-free Python GUI launcher from a source checkout."""
 from pathlib import Path
 import sys
+import os
 import tkinter.messagebox as messagebox
 
 try:
     if sys.version_info < (3, 12):
         raise ImportError("Python 3.12 or newer required.")
+    if os.name == "nt" and Path(sys.executable).name.lower() == "python.exe":
+        import subprocess
+        from parallellife.processes import hidden_process_options, windowless_python
+        subprocess.Popen([str(windowless_python(Path(sys.executable))), str(Path(__file__).resolve())],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         **hidden_process_options())
+        raise SystemExit(0)
     from parallellife.paths import data_root
     from parallellife.ui import launch
 

@@ -6,6 +6,8 @@ on:
       - "parallellife/**"
       - "tests/python/**"
       - "requirements.txt"
+      - "Start.vbs"
+      - "StartPython.pyw"
       - ".github/workflows/python-offline.yml"
 jobs:
   portable:
@@ -25,7 +27,19 @@ jobs:
       - run: python -m compileall -q parallellife tests/python
       - name: Tkinter preview smoke (Linux virtual display)
         if: runner.os == 'Linux'
+        env:
+          PARALLELLIFE_UI_SCREENSHOTS: ui-smoke-screens
         run: xvfb-run -a python -c "import runpy; runpy.run_path('tests/python/smoke_ui.py', run_name='__main__')"
-      - name: Tkinter import (Windows/macOS)
-        if: runner.os != 'Linux'
+      - name: Upload synthetic UI screenshots
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-ui-screens
+          path: ui-smoke-screens/*.png
+          retention-days: 7
+      - name: Tkinter screen navigation (Windows)
+        if: runner.os == 'Windows'
+        run: python -c "import runpy; runpy.run_path('tests/python/smoke_ui.py', run_name='__main__')"
+      - name: Tkinter import (macOS)
+        if: runner.os == 'macOS'
         run: python -c "import parallellife.ui"
