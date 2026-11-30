@@ -17,7 +17,8 @@ def signature(path: Path) -> dict[str, float]:
         if image.format not in ("PNG", "JPEG") or image.width * image.height > 64_000_000:
             raise ValueError("Invalid history image.")
         image.thumbnail((64, 64))
-        pixels = list(image.convert("RGB").getdata())
+        with image.convert("RGB") as rgb:
+            pixels = list(rgb.get_flattened_data() if hasattr(rgb, "get_flattened_data") else rgb.getdata())
     return {
         "lightness": round(mean((.2126*r + .7152*g + .0722*b)/255 for r,g,b in pixels), 3),
         "warmth": round(mean((r-b)/255 for r,g,b in pixels), 3),
@@ -62,6 +63,8 @@ def guidance(recent: list[dict[str, float]], *, rng=None) -> dict:
         f"Prefer {'high-key, luminous' if bright else 'low-key, subdued'} overall lighting; "
         f"{'warm-leaning' if warm else 'cool-leaning'} color relationships; "
         f"{'more saturated' if vivid else 'more restrained'} chroma. "
+        f"As loose palette guidance, aim near {target['lightness']:.2f} on a 0–1 overall lightness scale, "
+        f"{target['warmth']:+.2f} warm/cool balance, and {target['chroma']:.2f} chroma. "
         f"Explore a focal balance around {round(target['horizontalEmphasis']*100)}% of frame width "
         "(a loose composition cue, not a required person position). "
         "Change at least three major visible dimensions relative to the recent concepts: lighting/color, "

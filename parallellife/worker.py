@@ -16,7 +16,7 @@ from PIL import Image, ImageOps
 
 from .bridge import Cancelled, GenerationError, IsolationUnverified, Result, check_cancel, job_file
 from .creative import direction
-from .diversity import guidance, history_signatures
+from .diversity import guidance, history_signatures, signature
 from .state import consent_matches, due, plain, read_settings, timestamp
 
 
@@ -277,6 +277,7 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
             raise ValueError("Generation returned an input reference.")
         validated = job / "validated.jpg"
         width, height = crop(source, validated, size)
+        visual_observed = signature(validated)
         check_cancel(job)
         stage = "wallpaper application"
         target = archive / (job_id + ".jpg")
@@ -293,6 +294,7 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
                   "width": width, "height": height, "creativeRotation": creative["rotation"],
                   "generation": {"creativeMode": creative["creativeMode"], "presenceMode": creative["presenceMode"],
                                  "visualDirection": {k:v for k,v in visual.items() if k != "text"},
+                                 "visualObserved": visual_observed,
                                  "directorPrompt": creative["text"],
                                  "directorVersion": hashlib.sha256(director.encode()).hexdigest(),
                                  "reportedImagePrompt": result.image_prompt, "generationSeconds": duration,
