@@ -9,6 +9,8 @@ import platform
 import re
 import subprocess
 
+from .processes import hidden_process_options
+
 from .state import plain
 
 
@@ -20,7 +22,7 @@ def command(args: list[str]) -> str:
     try:
         result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True,
                                 text=True, encoding="utf-8", errors="replace", timeout=15,
-                                check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                check=False, **hidden_process_options())
         if result.returncode:
             raise DesktopError("Desktop command failed.")
         return result.stdout.strip()

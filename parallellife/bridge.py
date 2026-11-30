@@ -13,6 +13,8 @@ import threading
 import time
 from uuid import UUID
 
+from .processes import hidden_process_options
+
 from .runtime import Runtime, select_runtime
 from .activation import active
 from .state import plain
@@ -171,7 +173,8 @@ def stop_owned(process: subprocess.Popen) -> None:
             try:
                 subprocess.run([str(Path(os.environ["SystemRoot"]) / "System32" / "taskkill.exe"),
                                 "/PID", str(process.pid), "/T", "/F"], stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=5, check=False)
+                               stderr=subprocess.DEVNULL, timeout=5, check=False,
+                               **hidden_process_options())
             except (OSError, subprocess.TimeoutExpired):
                 pass
     else:
@@ -192,7 +195,7 @@ def run_process(args: list[str], prompt: str, job: Path, env: dict[str, str], ti
     started = time.monotonic()
     process = subprocess.Popen(args, cwd=job, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, start_new_session=os.name != "nt",
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                               **hidden_process_options())
     first: list[bytes] = []
     errors: list[bool] = []
     def drain() -> None:
