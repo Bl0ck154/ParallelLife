@@ -13,6 +13,8 @@ import re
 import subprocess
 import sys
 
+from .processes import hidden_process_options, windowless_python
+
 TASK = "ParallelLifePython"
 LABEL = "io.parallellife.worker"
 SERVICE = "parallellife-worker.service"
@@ -98,14 +100,14 @@ def windows_args(plan: Schedule, enabled: bool) -> list[str]:
 
 
 def current_plan(data_root: Path, settings: dict, checkout: Path) -> Schedule:
-    return Schedule(Path(sys.executable), checkout, data_root, settings["intervalHours"], settings["dailyTime"])
+    return Schedule(windowless_python(Path(sys.executable)), checkout, data_root, settings["intervalHours"], settings["dailyTime"])
 
 
 def _run(args: list[str], *, allow_failure: bool = False) -> int:
     try:
         result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, timeout=30, check=False,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                **hidden_process_options())
     except (OSError, subprocess.TimeoutExpired):
         raise ScheduleError("Native scheduler is unavailable.") from None
     if result.returncode and not allow_failure:

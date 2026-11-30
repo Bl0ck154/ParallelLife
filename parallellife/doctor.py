@@ -7,6 +7,8 @@ import platform
 import subprocess
 import tempfile
 
+from .processes import hidden_process_options
+
 from .runtime import Runtime, RuntimeError, select_runtime
 
 
@@ -16,7 +18,7 @@ def capabilities(runtime: Runtime, cwd: Path) -> dict:
                                 env=runtime.environment(), stdin=subprocess.DEVNULL,
                                 capture_output=True, timeout=15, check=False,
                                 encoding="utf-8", errors="replace", text=True,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                **hidden_process_options())
         flags = ("--ignore-user-config", "--ignore-rules", "--strict-config", "--json",
                  "--ephemeral", "--output-schema", "--output-last-message", "--image")
         found = [flag for flag in flags if flag in result.stdout]

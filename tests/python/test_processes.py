@@ -1,0 +1,64 @@
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+from parallellife.processes import hidden_process_options, windowless_python
+
+
+class ProcessTest(unittest.TestCase):
+    def test_platform_options(self):
+        opts = hidden_process_options()
+        if os.name == "nt":
+            self.assertEqual(opts["creationflags"], subprocess.CREATE_NO_WINDOW)
+            self.assertTrue(opts["startupinfo"].dwFlags & subprocess.STARTF_USESHOWWINDOW)
+            self.assertEqual(opts["startupinfo"].wShowWindow, subprocess.SW_HIDE)
+        else:
+            self.assertEqual(opts, {})
+            self.assertEqual(windowless_python(Path(sys.executable)), Path(sys.executable))
+
+    @unittest.skipUnless(os.name == "nt", "Windows console API")
+    def test_child_has_no_console(self):
+        result = subprocess.run([sys.executable, "-c",
+                                 "import ctypes; print(int(bool(ctypes.windll.kernel32.GetConsoleWindow())))"],
+                                capture_output=True, text=True, timeout=10, check=True,
+                                **hidden_process_options())
+        self.assertEqual(result.stdout.strip(), "0")
+
+    @unittest.skipUnless(os.name == "nt", "Windows GUI launcher")
+    def test_vbs_launcher_uses_windowless_python(self):
+        # Exercise the actual launcher with an isolated synthetic .pyw in CI.
+        # No real app data, Codex or desktop settings are accessed.
+        checkout = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory(prefix="ParallelLife launch ") as temp:
+            root = Path(temp)
+            shutil.copyfile(checkout / "Start.vbs", root / "Start.vbs")
+            script = root / "StartPython.pyw"
+            script.write_text(
+                "import ctypes, sys\nfrom pathlib import Path\n"
+                "Path(__file__).with_name('result.txt').write_text("
+                "str(int(bool(ctypes.windll.kernel32.GetConsoleWindow()))) + '|' + sys.executable)\n",
+                encoding="utf-8")
+            subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(root / ".venv")],
+                           timeout=40, check=True, **hidden_process_options())
+            host = Path(os.environ["SystemRoot"]) / "System32" / "wscript.exe"
+            subprocess.run([str(host), str(root / "Start.vbs")], timeout=10, check=True,
+                           **hidden_process_options())
+            result = root / "result.txt"
+            deadline = time.monotonic() + 10
+            while not result.exists() and time.monotonic() < deadline:
+                time.sleep(.05)
+            self.assertTrue(result.exists(), "GUI launcher did not start")
+            console, executable = result.read_text().split("|", 1)
+            self.assertEqual(console, "0")
+            self.assertEqual(Path(executable).name.lower(), "pythonw.exe")
+            self.assertEqual(windowless_python(root / ".venv" / "Scripts" / "python.exe"),
+                             root / ".venv" / "Scripts" / "pythonw.exe")
+
+
+if __name__ == "__main__":
+    unittest.main()

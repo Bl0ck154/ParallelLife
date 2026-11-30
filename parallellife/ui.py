@@ -16,6 +16,8 @@ from uuid import uuid4
 
 from PIL import Image, ImageTk, ImageOps
 
+from .processes import hidden_process_options
+
 from .activation import active
 from .doctor import diagnose, synthetic_image
 from .state import consent_matches, fingerprint, plain, read_settings
@@ -409,8 +411,8 @@ class App:
                "--data-root", str(self.root), *args]
         self.process = subprocess.Popen(cmd, cwd=self.checkout, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                                        start_new_session=os.name != "nt")
+                                        start_new_session=os.name != "nt",
+                                        **hidden_process_options())
         self.refresh()
 
     def start_generation(self):

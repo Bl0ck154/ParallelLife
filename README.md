@@ -14,7 +14,7 @@ Clone or extract the repository and, from the checkout, install the small Python
 python -m pip install -r requirements.txt
 ```
 
-- **Windows:** double-click `Start.vbs` (or `StartPython.pyw`); the launcher opens the Python interface, not WinForms, without keeping a console window. It prefers a checkout-local .venv, otherwise installed Python. `Start.cmd` is a compatibility shortcut.
+- **Windows:** double-click `Start.vbs` (or `StartPython.pyw`); the launcher opens the Python interface, not WinForms, without keeping a console window. It prefers a checkout-local .venv, otherwise installed Python. `Start.cmd` is a compatibility shortcut and Windows may briefly show a command window when opening a batch file. For a fully console-free launch use `Start.vbs` directly. A terminal you opened yourself is not closed or hidden by the app. Background Codex and scheduler commands are started without a console.
 - **macOS / Linux:** run `python3 -m parallellife` from the checkout (use the same Python environment that installed the dependencies).
 
 The UI reads the existing gallery and provides a full-window proportional wallpaper preview. Settings opens separately and does not shrink the image. No personal data is migrated or deleted.

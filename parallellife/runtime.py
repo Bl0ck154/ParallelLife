@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping
 
+from .processes import hidden_process_options
+
 MIN_VERSION = (0, 163, 0)
 STORES = ("auto", "file", "keyring")
 BLOCKED_ENV = {
@@ -69,7 +71,7 @@ def _windows_appx_roots(env: Mapping[str, str]) -> list[Path]:
         result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", script],
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=8,
                                 text=True, encoding="utf-8", errors="replace", check=False,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                **hidden_process_options())
         if result.returncode:
             return []
         return [Path(line.strip()) for line in result.stdout.splitlines()
@@ -159,7 +161,7 @@ def _probe(executable: Path, args: tuple[str, ...], env: dict[str, str], cwd: Pa
         result = subprocess.run([str(executable), *args], cwd=cwd, env=env,
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
                                 check=False, text=True, encoding="utf-8", errors="replace",
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                **hidden_process_options())
     except (OSError, subprocess.TimeoutExpired):
         raise RuntimeError("probe_failed", "Codex local status check failed.") from None
     # Return only recognized status strings; never expose raw diagnostics.
