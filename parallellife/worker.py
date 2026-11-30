@@ -16,6 +16,7 @@ from PIL import Image, ImageOps
 
 from .bridge import Cancelled, GenerationError, IsolationUnverified, Result, check_cancel, job_file
 from .creative import direction
+from .diversity import guidance, history_signatures
 from .state import consent_matches, due, plain, read_settings, timestamp
 
 
@@ -258,6 +259,8 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
         director = director_file.read_text(encoding="utf-8-sig")
         prior = history[0].get("creativeRotation") if history else None
         creative = direction(director, datetime.now().date(), prior)
+        visual = guidance(history_signatures(archive, history))
+        creative["text"] += "\n\n" + visual["text"]
         recent = [{k: r.get(k) for k in ("concept", "favorite", "rating")} for r in history[:30]]
         stage = "generation"
         started = time.monotonic()
@@ -289,6 +292,7 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
                   "imageFile": target.name, "favorite": False, "rating": None,
                   "width": width, "height": height, "creativeRotation": creative["rotation"],
                   "generation": {"creativeMode": creative["creativeMode"], "presenceMode": creative["presenceMode"],
+                                 "visualDirection": {k:v for k,v in visual.items() if k != "text"},
                                  "directorPrompt": creative["text"],
                                  "directorVersion": hashlib.sha256(director.encode()).hexdigest(),
                                  "reportedImagePrompt": result.image_prompt, "generationSeconds": duration,
