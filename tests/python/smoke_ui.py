@@ -2,10 +2,13 @@
 from pathlib import Path
 import tempfile
 from uuid import uuid4
+from unittest.mock import patch
+import time
+import tkinter as tk
 
 from PIL import Image
 
-from parallellife.ui import launch
+from parallellife.ui import App, launch
 from parallellife.worker import atomic_json
 
 
@@ -21,7 +24,35 @@ def main():
                     "concept":"Synthetic UI smoke","imageFile":ident + ".jpg","favorite":False,
                     "rating":None,"width":320,"height":180}])
         before = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
-        assert launch(root, checkout, check_ui=True) == 0
+        calls = []
+        def fake(explicit):
+            calls.append(explicit)
+            return {"ok": True, "selected": {"version":"codex-cli 0.163.0","store":"auto"}}
+        with patch("parallellife.ui.diagnose", side_effect=fake), patch(
+                "parallellife.ui.synthetic_image", side_effect=AssertionError("automatic generation forbidden")) as smoke:
+            assert launch(root, checkout, check_ui=True) == 0
+            calls.clear()
+            window = tk.Tk()
+            app = App(window, root, checkout)
+            def until(predicate):
+                deadline = time.monotonic() + 4
+                while not predicate() and time.monotonic() < deadline:
+                    window.update()
+                    time.sleep(.02)
+                assert predicate(), "automatic sign-in status was not updated"
+            try:
+                until(lambda: app.auth_report is not None)
+                assert calls == [""], calls
+                assert "Signed in with ChatGPT" in app.auth_text.get()
+                app.settings_window()
+                assert "Signed in with ChatGPT" in app.auth_text.get()
+                app.codex.set("alternate")
+                until(lambda: app.auth_report is not None)
+                assert calls == ["", "alternate"], calls
+                assert "Signed in with ChatGPT" in app.auth_text.get()
+                smoke.assert_not_called()
+            finally:
+                window.destroy()
         after = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
         assert before == after, "Preview unexpectedly wrote local data"
 

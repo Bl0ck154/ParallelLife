@@ -57,7 +57,7 @@ This creates a temporary geometric PNG and invokes the restricted native protoco
 
 ## Package 6 — Python becomes the default launcher
 
-Version 0.2.0 is a **preview**, not a production-ready release. The normal Windows Start.vbs / Start.cmd launch Python (without a persistent console); python -m parallellife with no arguments opens the same UI on other operating systems. StartLegacy.vbs is an explicit temporary rollback only. The GUI provides non-generating sign-in diagnostics, copyable sanitized reports and an opt-in synthetic image attempt. Existing data remains read-only in preview.
+Version 0.2.0 is a **preview**, not a production-ready release. The normal Windows Start.vbs / Start.cmd launch Python (without a persistent console); python -m parallellife with no arguments opens the same UI on other operating systems. StartLegacy.vbs is an explicit temporary rollback only. The GUI automatically checks existing sign-in at startup and after runtime changes, displays the result in the main window, and offers copyable sanitized reports and an opt-in synthetic image attempt. Existing data remains read-only in preview.
 
 The official tagged Codex native image tool supports `num_last_images_to_include` (1–5): [source](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/ext/image-generation/src/tool.rs). The bridge uses a fresh ephemeral session, attaches only the consented staged references via CLI --image, and requests that count rather than handing local filesystem paths to the model. This reduces the legitimate need for file reads; it does not prove that the tool cannot request arbitrary paths. The restrictive permission profile and personal-generation gate remain binding.
 
