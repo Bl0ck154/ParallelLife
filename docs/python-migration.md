@@ -36,6 +36,25 @@ python -m parallellife ui
 
 The preview reads the existing settings/history/gallery, displays images and generation details, exports a copy outside managed data, and checks the installed Codex login in a background thread. It never writes legacy state or launches a generation/scheduler while the engineering activation gate is closed. Generate/cancel, feedback, consent and schedule handlers use the same Python worker and platform adapters; they remain disabled before cutover. The CLI worker and actual native protocol share the same gate, which is not an environment variable or a user setting. Linux CI constructs the real Tk windows using isolated synthetic data; Windows/macOS CI verifies imports and portable tests, not actual desktop behavior.
 
+## Owner workstation diagnostics
+
+After updating the checkout, run:
+
+```
+python -m pip install -r requirements.txt
+python -m parallellife doctor
+```
+
+On Windows use `py -3.12` instead of `python` if needed. The report lists tried executables, sanitized login outcomes, chosen store and required CLI flags. It uses no generation quota. Current Windows discovery includes the registered OpenAI.Codex Microsoft Store package via Get-AppxPackage, CODEX_CLI_PATH, existing cache and standalone installations. It never changes WindowsApps permissions or copies credentials.
+
+Only on your own workstation, if you explicitly agree to one online synthetic image attempt:
+
+```
+python -m parallellife smoke-codex --confirm-quota
+```
+
+This creates a temporary geometric PNG and invokes the restricted native protocol once. It does not read the user's reference folder, install wallpaper, or enable the Python worker. It may consume existing Codex quota. A successful result verifies native artifact delivery only, not unrelated-file denial. The original generated image remains in Codex's own artifact storage. Do not send auth.json, raw CLI logs, or tokens. The JSON report is sufficient for initial troubleshooting. A real per-platform sandbox denial test and legacy scheduler cutover are still required before activation (#6).
+
 ## Remaining migration packages (issue #19)
 
 1. Verify native Codex capability and strict per-job read isolation on real owner-approved synthetic fixtures (issue #6), then wire the existing official runtime selection into the tested native protocol. Never weaken the sandbox to unblock the port.

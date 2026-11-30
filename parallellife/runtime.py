@@ -57,6 +57,27 @@ def codex_home(environ: Mapping[str, str], home: Path, system: str) -> Path:
     return path
 
 
+def _windows_appx_roots(env: Mapping[str, str]) -> list[Path]:
+    """Query registered packages of the current user, not protected-folder scans."""
+    if os.name != "nt":
+        return []
+    powershell = Path(env.get("SystemRoot") or r"C:\Windows") / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    script = ("[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
+              "Get-AppxPackage -Name OpenAI.Codex -ErrorAction SilentlyContinue | "
+              "ForEach-Object { $_.InstallLocation }")
+    try:
+        result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", script],
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=8,
+                                text=True, encoding="utf-8", errors="replace", check=False,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if result.returncode:
+            return []
+        return [Path(line.strip()) for line in result.stdout.splitlines()
+                if line.strip() and Path(line.strip()).is_absolute()]
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+
+
 def candidates(explicit: str = "", *, environ: Mapping[str, str] | None = None,
                home: Path | None = None, system: str | None = None) -> list[Path]:
     env = os.environ if environ is None else environ
@@ -71,7 +92,16 @@ def candidates(explicit: str = "", *, environ: Mapping[str, str] | None = None,
         return [path]
 
     paths: list[Path] = []
+    # Recent desktop builds can point directly at their registered MSIX runtime.
+    configured = env.get("CODEX_CLI_PATH")
+    if configured:
+        path = Path(configured)
+        if path.is_absolute() and path.name.lower() == name:
+            paths.append(path)
+    registered: list[Path] = []
     if windows:
+        registered = [root / "app" / "resources" / name for root in _windows_appx_roots(env)]
+        paths.extend(registered)
         local = Path(env.get("LOCALAPPDATA") or home / "AppData" / "Local")
         cache = local / "OpenAI" / "Codex" / "bin"
         paths.append(cache / name)
@@ -93,8 +123,9 @@ def candidates(explicit: str = "", *, environ: Mapping[str, str] | None = None,
                      npm / "node_modules" / "@openai" / "codex"):
             paths.append(base / "vendor" / target / "bin" / name)
     elif system == "Darwin":
-        paths.extend(p / "Codex.app" / "Contents" / "Resources" / name
-                     for p in (Path("/Applications"), home / "Applications"))
+        paths.extend(p / app / "Contents" / "Resources" / name
+                     for p in (Path("/Applications"), home / "Applications")
+                     for app in ("Codex.app", "ChatGPT.app"))
     # Standard CLI installations work without the desktop app.
     for directory in env.get("PATH", "").split(os.pathsep):
         if directory and Path(directory).is_absolute():
@@ -106,8 +137,10 @@ def candidates(explicit: str = "", *, environ: Mapping[str, str] | None = None,
     seen: set[str] = set()
     for path in paths:
         try:
-            key = os.path.normcase(str(path.resolve(strict=True)))
-            if key not in seen and path.is_file() and (windows or os.access(path, os.X_OK)):
+            # MSIX may deny path-resolution or metadata access to a registered
+            # binary. A probe will report that failure; do not alter ACLs.
+            key = os.path.normcase(str(path)) if path in registered else os.path.normcase(str(path.resolve(strict=False)))
+            if key not in seen and (path in registered or (path.is_file() and (windows or os.access(path, os.X_OK)))):
                 result.append(path)
                 seen.add(key)
         except OSError:
@@ -144,13 +177,16 @@ def _probe(executable: Path, args: tuple[str, ...], env: dict[str, str], cwd: Pa
 
 def select_runtime(*, cwd: Path, explicit: str = "", environ: Mapping[str, str] | None = None,
                    home: Path | None = None, system: str | None = None,
-                   probe: Callable = _probe) -> Runtime:
+                   probe: Callable = _probe, report: list[dict] | None = None) -> Runtime:
     env = os.environ if environ is None else environ
     home = Path.home() if home is None else home
     system = platform.system() if system is None else system
     root = codex_home(env, home, system)
     last = RuntimeError("not_found", "Install the official Codex CLI or select its executable.")
     for executable in candidates(explicit, environ=env, home=home, system=system):
+        entry = {"executable": str(executable), "version": None, "checks": []}
+        if report is not None:
+            report.append(entry)
         base = Runtime(executable, root, "auto", "")
         clean = base.environment(env)
         try:
@@ -158,19 +194,27 @@ def select_runtime(*, cwd: Path, explicit: str = "", environ: Mapping[str, str] 
             match = re.fullmatch(r"codex-cli (\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?", version.output)
             if (version.code or not match or tuple(map(int, match.groups()[:3])) < MIN_VERSION
                     or (tuple(map(int, match.groups()[:3])) == MIN_VERSION and match[4])):
+                entry["result"] = "unsupported"
                 last = RuntimeError("unsupported", "Use a compatible Codex CLI (0.163.0 or newer).")
                 continue
+            entry["version"] = version.output
             for store in STORES:
                 runtime = Runtime(executable, root, store, version.output)
                 status = probe(executable, (*runtime.auth_args, "login", "status"), clean, cwd)
+                recognized = {"Logged in using ChatGPT": "chatgpt", "Not logged in": "not_logged_in",
+                              "Other login": "other_login"}.get(status.output, "unrecognized")
+                entry["checks"].append({"store": store, "status": recognized, "exitCode": status.code})
                 if status.code == 0 and status.output == "Logged in using ChatGPT":
+                    entry["result"] = "selected"
                     return runtime
                 if status.output == "Other login":
                     raise RuntimeError("other_login", "The selected Codex login is not ChatGPT; no API fallback.")
                 if status.output != "Not logged in":
                     raise RuntimeError("probe_failed", "Codex could not verify its existing login.")
+            entry["result"] = "login_missing"
             last = RuntimeError("login_missing", "No existing ChatGPT login found in this Codex runtime.")
         except RuntimeError as exc:
+            entry["result"] = exc.code
             if exc.code == "other_login":
                 raise
             last = exc
