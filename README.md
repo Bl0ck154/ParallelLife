@@ -20,14 +20,18 @@ Requirements: Windows 10 or 11, Windows PowerShell 5.1 (included in Windows), an
    ```powershell
    git clone https://github.com/Bl0ck154/ParallelLife.git
    cd ParallelLife
-   .\Start.cmd
+   .\Start.vbs
    ```
-2. If using the ZIP, extract it and double-click `Start.cmd`.
+2. If using the ZIP, extract it and double-click `Start.vbs` (no console window).
 3. Check that the app reports **Codex found**. If it does not, use **Choose Codex** to select the installed native `codex.exe`.
 4. Open **References** and add 1 to 5 JPG, JPEG or PNG files. Click **Allow references** to permit sending those photos to the generation service.
 5. Click **Generate**. Test with nonpersonal images first. Enable the schedule only after a successful manual generation.
 
 No compilation is needed. If Codex is not signed in, run `codex login` in a terminal. Some installations may also require the official Windows sandbox setup. The status area reports common generation failures.
+
+Settings opens in a separate window. The main preview fills its viewport with a proportional display-only crop; use **Preview** or the gallery to see the entire image. The original wallpaper is not modified. `Start.cmd` is a compatibility launcher which exits immediately; `Start.vbs` does not open a console.
+
+The shared Python UI is still a read-only preview. See [Python migration](docs/python-migration.md); on Windows, `StartPython.pyw` opens it without a persistent terminal once Python and its dependencies are installed.
 
 ## Automatic generation
 
@@ -39,7 +43,7 @@ Settings, reference photos, history and the wallpaper gallery live under `%LOCAL
 
 ## Updating
 
-Close the app, run `git pull` in the checkout and launch `Start.cmd` again. The title shows the installed version. The bundled Windows icon is `assets/ParallelLife.ico`; no installer or new runtime dependencies are required. For a ZIP installation, download and extract the updated source to the same location with the app closed. Disable the schedule before moving or deleting the application directory.
+Close the app, run `git pull` in the checkout and double-click `Start.vbs` again. The title shows the installed version. The bundled Windows icon is `assets/ParallelLife.ico`; no installer or new runtime dependencies are required. For a ZIP installation, download and extract the updated source to the same location with the app closed. Disable the schedule before moving or deleting the application directory.
 
 ## Development
 
