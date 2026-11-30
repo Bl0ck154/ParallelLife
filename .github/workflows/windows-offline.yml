@@ -1,15 +1,11 @@
 name: Windows offline verification
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - lead/integration-20261127
-      - lead/native-codex-20261127
-      - lead/local-simplify
-      - lead/creative-variety-20261127
-      - lead/gallery-history
-      - lead/adaptive-creative-20261127
-      - lead/version-icon-20261128
+permissions:
+  contents: read
+concurrency:
+  group: legacy-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   offline:
     runs-on: windows-2022
@@ -19,6 +15,8 @@ jobs:
         shell: powershell
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Parse PowerShell scripts
         run: |
           $files = @(Get-ChildItem -File -Filter *.ps1) + @(Get-ChildItem tests -File -Filter *.ps1)
