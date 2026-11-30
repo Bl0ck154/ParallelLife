@@ -4,6 +4,7 @@ import tempfile
 from uuid import uuid4
 from unittest.mock import patch
 import time
+import os
 import tkinter as tk
 
 from PIL import Image
@@ -44,6 +45,21 @@ def main():
                 until(lambda: app.auth_report is not None)
                 assert calls == [""], calls
                 assert "Signed in with ChatGPT" in app.auth_text.get()
+                # Capture synthetic screens on the virtual display for visual QA.
+                capture_dir = os.environ.get("PARALLELLIFE_UI_SCREENSHOTS")
+                if capture_dir:
+                    from PIL import ImageGrab
+                    folder = Path(capture_dir)
+                    folder.mkdir(parents=True, exist_ok=True)
+                    for name in ("home", "gallery", "settings"):
+                        app.navigate(name)
+                        window.update()
+                        x,y = window.winfo_rootx(),window.winfo_rooty()
+                        ImageGrab.grab(bbox=(x,y,x+window.winfo_width(),y+window.winfo_height())).save(folder / (name+".png"))
+                    app.zoom()
+                    window.update()
+                    x,y = window.winfo_rootx(),window.winfo_rooty()
+                    ImageGrab.grab(bbox=(x,y,x+window.winfo_width(),y+window.winfo_height())).save(folder / "preview.png")
                 app.settings_window()
                 window.update_idletasks()
                 assert app.current_page == "settings"
