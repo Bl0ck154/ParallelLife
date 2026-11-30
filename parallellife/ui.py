@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from uuid import uuid4
@@ -17,6 +18,7 @@ from uuid import uuid4
 from PIL import Image, ImageTk, ImageOps
 
 from .processes import hidden_process_options
+from . import updater
 
 from .activation import active
 from .doctor import diagnose, synthetic_image
@@ -43,6 +45,15 @@ class App:
         self.window, self.root, self.checkout = window, root, checkout
         self.enabled = active()
         self.process = None
+        self.update_queue = queue.SimpleQueue()
+        self.update_busy = False
+        self.installing_update = False
+        self.update_result = None
+        self.update_text = tk.StringVar(value="Checking for updates…")
+        self.update_summary = tk.StringVar(value="Checking for updates…")
+        self.last_interaction = time.monotonic()
+        self.auto_update = tk.BooleanVar(value=False)
+        self.update_buttons = []
         self.job_id = None
         self.cancel_pending = False
         self.probe_queue = queue.SimpleQueue()
@@ -97,6 +108,7 @@ class App:
         header = ttk.Frame(window, padding=(18, 12))
         header.pack(fill="x")
         ttk.Label(header, text="ParallelLife", style="Title.TLabel").pack(side="left")
+        ttk.Label(header, text="v" + version, style="Muted.TLabel").pack(side="left", padx=8)
         nav = ttk.Frame(header)
         nav.pack(side="right")
         self.nav_buttons = {}
@@ -140,23 +152,45 @@ class App:
         ttk.Label(footer, textvariable=self.auth_text, style="Muted.TLabel", wraplength=760).pack(anchor="w")
         self.status = ttk.Label(footer, wraplength=760)
         self.status.pack(anchor="w")
+        update_row = ttk.Frame(footer)
+        update_row.pack(fill="x")
+        ttk.Label(update_row, textvariable=self.update_summary, style="Muted.TLabel").pack(side="left", fill="x", expand=True)
+        self.update_link = ttk.Button(update_row, text="Updates", command=lambda: self.navigate("updates"))
+        self.update_link.pack(side="right")
         self.navigate("home")
         self.refresh()
-        self.window.after(750, self.poll)
+        self.poll_after = self.window.after(750, self.poll)
         window.protocol("WM_DELETE_WINDOW", self.close)
         self.codex.trace_add("write", self.runtime_changed)
         self.probe_after = window.after_idle(self.auto_probe)
+        window.bind_all("<ButtonPress>", self.note_interaction, add="+")
+        window.bind_all("<KeyPress>", self.note_interaction, add="+")
+        self.startup_update_after = window.after(100, self.check_updates)
+        self.periodic_update_after = window.after(3600000, self.periodic_updates)
 
     def alert(self, message):
         messagebox.showwarning("ParallelLife", message, parent=self.window)
 
     def close(self):
+        if self.installing_update:
+            self.alert("An update is being installed. Please keep the app open.")
+            return
         if self.checking and self.synthetic_check:
             self.alert("The synthetic image test is still running. Close after it completes.")
             return
         if self.cancel_pending and self.process and self.process.poll() is None:
             self.alert("Cancellation is still being delivered.")
             return
+        self.destroy()
+
+    def destroy(self):
+        for name in ("probe_after", "poll_after", "startup_update_after", "periodic_update_after"):
+            callback = getattr(self, name, None)
+            if callback is not None:
+                try:
+                    self.window.after_cancel(callback)
+                except tk.TclError:
+                    pass
         self.window.destroy()
 
     def refresh(self):
@@ -210,6 +244,11 @@ class App:
             self.preview.create_text(w // 2, h // 2, text="Wallpaper preview unavailable.", fill="#e8e8e8")
 
     def navigate(self, name):
+        if self.installing_update:
+            return
+        if name == "updates":
+            self.updates_page()
+            return
         if name == "gallery":
             self.gallery()
             return
@@ -230,6 +269,8 @@ class App:
             button.configure(style="ActiveNav.TButton" if key == name else "Nav.TButton")
 
     def zoom(self, record=None):
+        if self.installing_update:
+            return
         record = record or self.selected
         if not record:
             return
@@ -266,7 +307,6 @@ class App:
                 canvas.create_text(w//2, h//2, text="Preview unavailable", fill="white")
         canvas.bind("<Configure>", resize)
         self.show_page("preview")
-        canvas.after_idle(resize)
 
     def gallery(self):
         if "gallery" in self.pages and self.gallery_snapshot == self.records:
@@ -441,7 +481,10 @@ class App:
         self.settings_panel = panel
         self.pages["settings"] = panel
         panel.grid(row=0, column=0, sticky="nsew")
-        ttk.Label(panel, text="Settings", style="Title.TLabel").pack(anchor="w", pady=(0,12))
+        heading = ttk.Frame(panel)
+        heading.pack(fill="x", pady=(0,12))
+        ttk.Label(heading, text="Settings", style="Title.TLabel").pack(side="left")
+        ttk.Button(heading, text="Application updates", command=lambda: self.navigate("updates")).pack(side="right")
         form = ttk.LabelFrame(panel, text="Codex connection", padding=12)
         form.pack(fill="x", pady=(0,10))
         ttk.Label(form, text="Codex runtime (blank = auto-detect)").pack(anchor="w")
@@ -544,6 +587,122 @@ class App:
             ttk.Label(form, text="Preview mode: legacy data is read-only.").pack(anchor="w")
         self.show_page("settings")
 
+    def updates_page(self):
+        if "updates" not in self.pages:
+            panel = ttk.Frame(self.content)
+            self.pages["updates"] = panel
+            ttk.Label(panel, text="Application updates", style="Title.TLabel").pack(anchor="w", pady=(0,12))
+            form = ttk.LabelFrame(panel, text="GitHub · Bl0ck154/ParallelLife · main", padding=16)
+            form.pack(fill="x")
+            ttk.Label(form, textvariable=self.update_text, wraplength=600).pack(anchor="w", pady=(0,12))
+            row = ttk.Frame(form)
+            row.pack(fill="x")
+            check_button = ttk.Button(row, text="Check now", command=self.check_updates)
+            check_button.pack(side="left")
+            install_button = ttk.Button(row, text="Update and restart", style="Primary.TButton", command=self.install_update)
+            install_button.pack(side="left", padx=8)
+            auto = ttk.Checkbutton(form, text="Automatically install available updates when idle",
+                                   variable=self.auto_update, command=self.change_auto_update)
+            auto.pack(anchor="w", pady=(14,6))
+            ttk.Label(form, text="Checks at startup and hourly while open. Local changes are never overwritten. "
+                      "Git uses your existing repository access; no credentials are requested or stored by the app.",
+                      wraplength=620, style="Muted.TLabel").pack(anchor="w")
+            self.update_buttons = [check_button, install_button, auto]
+            ttk.Button(panel, text="Back to settings", command=lambda: self.navigate("settings")).pack(anchor="w",pady=12)
+        self.show_page("updates")
+        self.update_controls()
+
+    def update_controls(self):
+        if self.update_buttons:
+            check, install, auto = self.update_buttons
+            check.configure(state="disabled" if self.update_busy else "normal")
+            install.configure(state="normal" if not self.update_busy and self.update_result
+                              and self.update_result.state == "available" else "disabled")
+            auto.configure(state="disabled" if self.update_busy else "normal")
+
+    def periodic_updates(self):
+        self.check_updates()
+        self.periodic_update_after = self.window.after(3600000, self.periodic_updates)
+
+    def note_interaction(self, _event):
+        self.last_interaction = time.monotonic()
+
+    def check_updates(self):
+        if self.update_busy:
+            return
+        self.update_busy = True
+        self.update_text.set("Checking GitHub for updates…")
+        self.update_summary.set("Checking GitHub for updates…")
+        self.update_controls()
+        def work():
+            try:
+                result = updater.check(self.checkout)
+            except Exception:
+                result = updater.Update("unavailable", "Could not check for updates.")
+            self.update_queue.put(("check", result))
+        threading.Thread(target=work, daemon=True).start()
+
+    def change_auto_update(self):
+        try:
+            updater.set_auto(self.checkout, self.auto_update.get())
+        except updater.UpdateError as exc:
+            self.auto_update.set(not self.auto_update.get())
+            self.alert(str(exc))
+            return
+        if self.auto_update.get():
+            self.check_updates()
+
+    def update_idle(self):
+        # Cross-process generation locks are acquired inside install().
+        return self.process is None and not self.checking
+
+    def install_update(self):
+        if self.update_busy or not self.update_result or self.update_result.state != "available":
+            return
+        if not self.update_idle():
+            self.update_text.set("Update ready. Finish active work before installing.")
+            return
+        self.updates_page()
+        self.update_busy = self.installing_update = True
+        self.update_text.set("Installing verified update…")
+        self.update_summary.set("Installing update…")
+        self.update_controls()
+        expected = self.update_result
+        def work():
+            try:
+                result = updater.install(self.checkout, expected, data_root=self.root, python_active=self.enabled)
+            except Exception:
+                result = updater.Update("unavailable", "Could not safely install the update.")
+            self.update_queue.put(("install", result))
+        threading.Thread(target=work, daemon=True).start()
+
+    def poll_updates(self):
+        try:
+            action, result = self.update_queue.get_nowait()
+        except queue.Empty:
+            return False
+        self.update_busy = False
+        self.installing_update = False
+        self.update_result = result
+        self.update_text.set(result.message)
+        self.update_summary.set({"available": f"Update {result.version} available",
+                                 "current": f"Version {result.version} is up to date",
+                                 "dependencies": "Update requires dependencies",
+                                 "installed": "Update installed",
+                                 "unavailable": "Update check or installation unavailable"}.get(result.state, result.state))
+        if action == "check" and result.automatic is not None:
+            self.auto_update.set(result.automatic)
+        self.update_controls()
+        if result.state == "installed":
+            try:
+                updater.restart(self.checkout, self.root)
+            except (OSError, ValueError):
+                self.update_text.set("Update installed. Close and reopen ParallelLife.")
+            else:
+                self.destroy()
+                return True
+        return False
+
     def copy_diagnostic(self):
         report = getattr(self, "last_diagnostic", None)
         if report is None:
@@ -553,6 +712,8 @@ class App:
         self.window.clipboard_append(json.dumps(report, indent=2, ensure_ascii=False))
 
     def smoke(self):
+        if self.installing_update:
+            return
         if self.checking:
             return
         if messagebox.askyesno("Test image generation",
@@ -571,6 +732,8 @@ class App:
         self.probe_after = self.window.after(450, self.auto_probe)
 
     def auto_probe(self):
+        if self.installing_update:
+            return
         if self.probe_after is not None:
             self.window.after_cancel(self.probe_after)
             self.probe_after = None
@@ -598,7 +761,7 @@ class App:
         threading.Thread(target=work, daemon=True).start()
 
     def start_worker(self, mode, *args):
-        if not self.enabled or self.process is not None:
+        if self.installing_update or not self.enabled or self.process is not None:
             return
         cmd = [sys.executable, "-m", "parallellife", "worker", "--mode", mode,
                "--data-root", str(self.root), *args]
@@ -635,6 +798,8 @@ class App:
             self.refresh()
 
     def poll(self):
+        if self.poll_updates():
+            return
         try:
             explicit, synthetic, result = self.probe_queue.get_nowait()
             self.checking = False
@@ -671,9 +836,13 @@ class App:
                 except (OSError, ValueError):
                     pass
         self.refresh()
+        if (self.update_result and self.update_result.state == "available" and
+                self.auto_update.get() and not self.update_busy and self.update_idle()
+                and self.current_page == "home" and time.monotonic() - self.last_interaction >= 10):
+            self.install_update()
         if self.current_page == "gallery" and self.gallery_snapshot != self.records:
             self.gallery()
-        self.window.after(750, self.poll)
+        self.poll_after = self.window.after(750, self.poll)
 
 
 def launch(root: Path, checkout: Path, *, check_ui=False) -> int:
@@ -711,7 +880,7 @@ def launch(root: Path, checkout: Path, *, check_ui=False) -> int:
             window.update_idletasks()
             assert app.current_page == "preview"
         assert not any(isinstance(child, tk.Toplevel) for child in window.winfo_children()), "Unexpected secondary window"
-        window.destroy()
+        app.destroy()
         return 0
     window.mainloop()
     return 0

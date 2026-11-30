@@ -72,3 +72,10 @@ The official tagged Codex native image tool supports `num_last_images_to_include
 ## Acceptance
 
 Run the manually dispatched Python matrix on Windows, macOS and Linux. Use synthetic fixture binaries and mocked status responses only. Linux tests are not proof of actual Windows/macOS login, image generation, desktop APIs or GUI behavior. Until the remaining packages land, the Python command is a diagnostic/core, not a complete replacement for the existing app. No version bump: no existing user-facing launcher is changed by this package.
+
+
+## 0.3.0 — Repository updates
+
+The one-window interface includes an Updates page, current version in its header and a short update status in its shared footer. Checks are automatic and non-generating; installation is a fast-forward to the verified official main revision, with an optional persisted opt-in for idle-time installation and restart. Existing Git credentials are reused noninteractively; no application credential storage. The updater refuses dirty/diverged checkouts and dependencies changes; ignored local files are protected from overwrite. It coordinates with the legacy Windows worker's mutex and the active Python worker lock. It does not activate personal generation or modify legacy settings.
+
+CI uses local synthetic Git repositories, actual fast-forward operations, and mocked UI check/install/restart. Windows also exercises the real legacy mutex and console-free launch. Real GitHub access and the user's existing credential helper remain owner-workstation acceptance.
