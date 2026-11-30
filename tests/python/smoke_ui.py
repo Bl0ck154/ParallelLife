@@ -32,8 +32,8 @@ def main():
             return {"ok": True, "selected": {"version":"codex-cli 0.163.0","store":"auto"}}
         with patch("parallellife.ui.diagnose", side_effect=fake), patch(
                 "parallellife.ui.synthetic_image", side_effect=AssertionError("automatic generation forbidden")) as smoke, patch(
-                "parallellife.ui.updater.check", return_value=Update("available","Version 0.3.1 is available.",version="0.3.1")) as updates, patch(
-                "parallellife.ui.updater.install", side_effect=AssertionError("auto-install without opt-in")) as install:
+                "parallellife.ui.updater.check", return_value=Update("available","Version 0.3.1 is available.",version="0.3.1",automatic=True)) as updates, patch(
+                "parallellife.ui.updater.install", side_effect=AssertionError("auto-install before idle")) as install:
             assert launch(root, checkout, check_ui=True) == 0
             calls.clear()
             window = tk.Tk()
@@ -50,7 +50,7 @@ def main():
                 until(lambda: app.update_result is not None)
                 assert updates.called
                 assert app.update_result.state == "available"
-                assert not app.auto_update.get()
+                assert app.auto_update.get()
                 install.assert_not_called()
                 app.navigate("updates")
                 window.update_idletasks()
@@ -101,19 +101,32 @@ def main():
                 assert "Signed in with ChatGPT" in app.auth_text.get()
                 smoke.assert_not_called()
                 install.assert_not_called()
-                # Exercise the install and automatic opt-in UI without touching Git.
-                install.side_effect = None
-                install.return_value = Update("installed", "Version 0.3.1 installed.", version="0.3.1")
-                with patch("parallellife.ui.updater.set_auto") as preference, patch(
-                        "parallellife.ui.updater.restart", side_effect=OSError("synthetic restart")) as restart:
+                # An explicit opt-out must prevent an idle automatic install.
+                with patch("parallellife.ui.updater.set_auto") as preference:
                     app.navigate("updates")
-                    app.auto_update.set(True)
+                    app.auto_update.set(False)
                     app.change_auto_update()
+                    preference.assert_called_once_with(checkout, False)
+                    updates.return_value = Update("available", "Version 0.3.1 is available.",
+                                                  version="0.3.1", automatic=False)
+                    app.check_updates()
                     until(lambda: not app.update_busy)
-                    preference.assert_called_once_with(checkout, True)
-                    app.auto_update.set(True)
                     app.navigate("home")
                     app.last_interaction = time.monotonic() - 15
+                    deadline = time.monotonic() + 1
+                    while time.monotonic() < deadline:
+                        window.update()
+                        time.sleep(.02)
+                    install.assert_not_called()
+                    assert not app.auto_update.get()
+                # Simulate a checkout without a stored preference. The normal
+                # startup result enables installation without a user click.
+                updates.return_value = Update("available", "Version 0.3.1 is available.",
+                                              version="0.3.1", automatic=True)
+                install.side_effect = None
+                install.return_value = Update("installed", "Version 0.3.1 installed.", version="0.3.1")
+                with patch("parallellife.ui.updater.restart", side_effect=OSError("synthetic restart")) as restart:
+                    app.check_updates()
                     until(lambda: app.update_result.state == "installed")
                     install.assert_called_once()
                     restart.assert_called_once_with(checkout, root)

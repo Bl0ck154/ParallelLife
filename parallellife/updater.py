@@ -77,7 +77,7 @@ def validate_checkout(root: Path, run=git) -> None:
 
 def auto_preference(root: Path, run=git) -> bool:
     try:
-        return run(root, "config", "--local", "--get", "parallellife.autoupdate") == "true"
+        return run(root, "config", "--local", "--type=bool", "--default=true", "--get", "parallellife.autoupdate") == "true"
     except UpdateError:
         return False
 
