@@ -1,6 +1,15 @@
 name: Python portable core (offline)
 on:
   workflow_dispatch:
+    inputs:
+      full:
+        description: Run Windows and macOS in addition to Linux
+        type: boolean
+        default: true
+      screenshots:
+        description: Capture synthetic UI screenshots
+        type: boolean
+        default: false
   pull_request:
     paths:
       - "parallellife/**"
@@ -8,17 +17,26 @@ on:
       - "requirements.txt"
       - "Start.vbs"
       - "StartPython.pyw"
+      - "Start.cmd"
+      - "Director.md"
       - ".github/workflows/python-offline.yml"
+permissions:
+  contents: read
+concurrency:
+  group: portable-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   portable:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.full && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -28,10 +46,10 @@ jobs:
       - name: Tkinter preview smoke (Linux virtual display)
         if: runner.os == 'Linux'
         env:
-          PARALLELLIFE_UI_SCREENSHOTS: ui-smoke-screens
+          PARALLELLIFE_UI_SCREENSHOTS: ${{ inputs.screenshots && 'ui-smoke-screens' || '' }}
         run: xvfb-run -a python -c "import runpy; runpy.run_path('tests/python/smoke_ui.py', run_name='__main__')"
       - name: Upload synthetic UI screenshots
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && inputs.screenshots
         uses: actions/upload-artifact@v4
         with:
           name: python-ui-screens
