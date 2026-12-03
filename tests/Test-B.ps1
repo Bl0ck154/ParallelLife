@@ -52,8 +52,8 @@ try {
     Copy-Item -LiteralPath (Join-Path $source 'Director.md') -Destination $fixture
     @'
 function Invoke-ParallelCodex {
-    param($JobDir,$DirectorText,$References,$HistoryJson,$Width,$Height,$CodexPath,$TimeoutSeconds)
-    if ($TimeoutSeconds -ne 600 -or $References.Count -lt 1 -or -not $DirectorText) { throw 'Unexpected bridge inputs.' }
+    param($JobDir,$DirectorText,$References,$HistoryJson,$Width,$Height,$CodexPath,$TimeoutSeconds,$MaxAttempts)
+    if ($TimeoutSeconds -ne 360 -or $MaxAttempts -ne 5 -or $References.Count -lt 1 -or -not $DirectorText) { throw 'Unexpected bridge inputs.' }
     foreach ($ref in $References) {
         if (-not $ref.StartsWith($JobDir + '\references\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Unstaged input.' }
     }

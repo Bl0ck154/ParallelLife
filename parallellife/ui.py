@@ -851,6 +851,12 @@ def launch(root: Path, checkout: Path, *, check_ui=False) -> int:
     window = tk.Tk()
     if check_ui:
         window.withdraw()
+    icon = checkout / "assets" / "ParallelLife.ico"
+    if os.name == "nt" and icon.is_file():
+        try:
+            window.iconbitmap(default=str(icon))
+        except tk.TclError:
+            pass
     app = App(window, root, checkout)
     if check_ui:
         window.deiconify()

@@ -62,8 +62,16 @@ function Invoke-ParallelCodexProbe {
 function Get-ParallelCodexHome { $env:PARALLEL_INTEGRATION_ROOT }
 function Invoke-ParallelCodexProcess {
     param($Executable,$Arguments,$JobDir,$Prompt,$TimeoutSeconds,[switch]$CaptureThread)
-    if ($TimeoutSeconds -ne 600 -or $Prompt -notmatch '160x90' -or
+    if ($TimeoutSeconds -ne 360 -or $Prompt -notmatch '160x90' -or
         @($Arguments | Where-Object { $_ -eq '--image' }).Count -ne 1) { throw 'Incorrect bridge invocation.' }
+    # Simulate one transient backend failure per job; the bridge must retry.
+    $marker = Join-Path $JobDir 'fake-attempt'
+    Add-Content -LiteralPath (Join-Path $env:PARALLEL_INTEGRATION_ROOT 'attempts.txt') -Value $JobDir
+    if (-not (Test-Path -LiteralPath $marker)) {
+        [IO.File]::WriteAllText($marker, '1')
+        [IO.File]::WriteAllText((Join-Path $JobDir 'result.json'), '{"concept":"stale","imagePrompt":null}')
+        throw (New-ParallelCodexError 'CodexFailed' 'Codex CLI failed (exit 1). 503 Service Unavailable')
+    }
     $threadId = [guid]::NewGuid().ToString('D')
     $dir = Join-Path (Join-Path $env:PARALLEL_INTEGRATION_ROOT 'generated_images') $threadId
     [void][IO.Directory]::CreateDirectory($dir)
@@ -76,6 +84,7 @@ function Invoke-ParallelCodexProcess {
 '@ | Add-Content -LiteralPath (Join-Path $fixture 'Codex.ps1') -Encoding UTF8
     $id = [guid]::NewGuid().ToString()
     Assert-Integration ((Run-Integration @('-JobId',$id)) -eq 0) 'real worker and bridge contract accepts synthetic output'
+    Assert-Integration (@(Get-Content (Join-Path $root 'attempts.txt')).Count -eq 2) 'transient Codex failure is retried once, then succeeds'
     $current = Get-PLCurrent $data
     Assert-Integration ($current.Record.id -eq $id -and $current.Record.width -eq 80 -and $current.Record.height -eq 45) 'UI reads cropped wallpaper and history'
     Assert-Integration ((Read-PLStatus $data).state -eq 'succeeded') 'successful status'
