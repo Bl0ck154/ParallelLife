@@ -411,7 +411,7 @@ function Invoke-Worker {
         $director = $direction.Text
         $clock = [Diagnostics.Stopwatch]::StartNew()
         if (Test-Cancel $jobDir) { throw [OperationCanceledException]::new() }
-        $result = Invoke-ParallelCodex -JobDir $jobDir -DirectorText $director -References $refs -HistoryJson (ConvertTo-Json -InputObject $recent -Depth 4 -Compress) -Width $display.Width -Height $display.Height -CodexPath $settings.codexPath -TimeoutSeconds 600
+        $result = Invoke-ParallelCodex -JobDir $jobDir -DirectorText $director -References $refs -HistoryJson (ConvertTo-Json -InputObject $recent -Depth 4 -Compress) -Width $display.Width -Height $display.Height -CodexPath $settings.codexPath -TimeoutSeconds 360 -MaxAttempts 5
         if (Test-Cancel $jobDir) { throw [OperationCanceledException]::new() }
         $generationSeconds = [math]::Round($clock.Elapsed.TotalSeconds,1)
         $stage = 'generated image validation'

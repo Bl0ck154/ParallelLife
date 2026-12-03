@@ -96,13 +96,11 @@ function Set-ParallelSchedule {
         ConvertTo-ParallelScheduleArgument -Value $WorkerPath), (
         ConvertTo-ParallelScheduleArgument -Value $DataRoot)
     $action = New-ScheduledTaskAction -Execute $exe -Argument $argsText -WorkingDirectory ([IO.Path]::GetDirectoryName($WorkerPath))
-    if ($IntervalHours -eq 24) {
-        $triggers = @(New-ScheduledTaskTrigger -Daily -At $start)
-    } else {
-        # No repetition duration means indefinite repetition, with no
-        # resident service. Generate.ps1 skips without side effects if not due.
-        $triggers = @(New-ScheduledTaskTrigger -Once -At $start -RepetitionInterval (New-TimeSpan -Hours 1))
-    }
+    # Daily runs also repeat hourly after the slot, so a run that failed because
+    # Codex was unavailable is retried the same day. No repetition duration means
+    # indefinite repetition, with no resident service; Generate.ps1 skips without
+    # side effects when nothing is due.
+    $triggers = @(New-ScheduledTaskTrigger -Once -At $start -RepetitionInterval (New-TimeSpan -Hours 1))
     $triggers += New-ScheduledTaskTrigger -AtLogOn -User $sid
     $principal = New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -WakeToRun:$false

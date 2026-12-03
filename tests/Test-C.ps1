@@ -162,7 +162,7 @@ try {
     Assert-True ($task.Action.Argument -ceq ('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "' + $worker + '" -Mode Scheduled -DataRoot "' + $data + '"')) 'spaces and Unicode preserved in command'
     Assert-True ($task.Action.Execute -eq (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe')) 'explicit Windows PowerShell path'
     Assert-True ($task.Action.WorkingDirectory -eq $root) 'explicit working directory'
-    Assert-True ($task.Trigger.Count -eq 2 -and $task.Trigger[0].Daily -and $task.Trigger[0].At.ToString('HH:mm') -eq '09:05') 'daily schedule at selected time'
+    Assert-True ($task.Trigger.Count -eq 2 -and $task.Trigger[0].Once -and $task.Trigger[0].Repetition.TotalHours -eq 1 -and $task.Trigger[0].At.ToString('HH:mm') -eq '09:05') 'daily schedule at selected time, retried hourly'
     Assert-True ($task.Trigger[1].Logon -and $task.Trigger[1].User -eq $script:Sid) 'current-user logon catch-up'
     Assert-True ($task.Principal.UserId -eq $script:Sid -and $task.Principal.LogonType -eq 'Interactive' -and $task.Principal.RunLevel -eq 'Limited') 'interactive token without elevation'
     Assert-True ($task.Settings.StartWhenAvailable -and $task.Settings.MultipleInstances -eq 'IgnoreNew' -and -not $task.Settings.WakeToRun -and $task.Settings.Battery) 'missed run, no duplicates, no wake, battery allowed'
