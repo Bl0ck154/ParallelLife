@@ -198,7 +198,8 @@ function Stop-ParallelCodexProcess {
 
 function Invoke-ParallelCodexProcess {
     param([string]$Executable, [string[]]$Arguments, [string]$JobDir,
-          [string]$Prompt, [int]$TimeoutSeconds, [switch]$CaptureThread)
+          [string]$Prompt, [int]$TimeoutSeconds, [switch]$CaptureThread,
+          [string]$ImageRoot = '', [int]$ImageGraceSeconds = 90)
     $cancel = Join-Path $JobDir 'cancel.request'
     if (Test-Path -LiteralPath $cancel) { throw [OperationCanceledException]::new('Codex generation cancelled.') }
     $process = New-Object Diagnostics.Process
@@ -228,6 +229,10 @@ function Invoke-ParallelCodexProcess {
         $write = $inputStream.WriteAsync($bytes, 0, $bytes.Length)
         $closed = $false
         $threadId = ''
+        # Codex sometimes saves the image but never finishes the turn. Once this
+        # thread's image is on disk and stable, allow a short grace period for the
+        # final message, then stop waiting and keep the image.
+        $imageReadyAt = $null; $imageLength = -1; $tick = 0; $imageDelivered = $false
         while ($true) {
             if ($CaptureThread -and $firstLine.IsCompleted -and $null -eq $stdout) {
                 if ($firstLine.IsFaulted -or $firstLine.IsCanceled) { throw 'Could not read Codex thread event.' }
@@ -236,7 +241,14 @@ function Invoke-ParallelCodexProcess {
                 $stdout = $process.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
             }
             if (Test-Path -LiteralPath $cancel) { throw [OperationCanceledException]::new('Codex generation cancelled.') }
-            if ($clock.Elapsed.TotalSeconds -ge $TimeoutSeconds) { throw (New-ParallelCodexError 'CodexTimeout' 'Codex generation timed out.') }
+            if ($ImageRoot -and $threadId -and $null -eq $imageReadyAt -and (++$tick % 10) -eq 0) {
+                $png = @(Get-ChildItem -LiteralPath (Join-Path $ImageRoot $threadId) -File -Filter '*.png' -ErrorAction SilentlyContinue)
+                if ($png.Count -eq 1 -and $png[0].Length -gt 0 -and $png[0].Length -eq $imageLength) { $imageReadyAt = $clock.Elapsed.TotalSeconds }
+                elseif ($png.Count -eq 1) { $imageLength = $png[0].Length }
+            }
+            if ($null -ne $imageReadyAt) {
+                if ($clock.Elapsed.TotalSeconds - $imageReadyAt -ge $ImageGraceSeconds) { $imageDelivered = $true; break }
+            } elseif ($clock.Elapsed.TotalSeconds -ge $TimeoutSeconds) { throw (New-ParallelCodexError 'CodexTimeout' 'Codex generation timed out.') }
             if (-not $closed -and $write.IsCompleted) {
                 if ($write.IsFaulted -or $write.IsCanceled) { throw 'Codex did not accept the generation request.' }
                 $process.StandardInput.Close()
@@ -244,6 +256,7 @@ function Invoke-ParallelCodexProcess {
             }
             if ($process.WaitForExit(100)) { break }
         }
+        if ($imageDelivered) { return $threadId }
         if ($process.ExitCode -ne 0) {
             $diag = [Text.Encoding]::UTF8.GetString($stderrBuffer.ToArray())
             if ($diag.Length -gt 4000) { $diag = $diag.Substring(0,4000) }
@@ -291,7 +304,7 @@ function Invoke-ParallelCodexRunner {
     }
     $cliArgs += '-'
     $started = [DateTime]::UtcNow
-    $threadId = Invoke-ParallelCodexProcess -Executable $exe -Arguments $cliArgs -JobDir $JobDir -Prompt $Prompt -TimeoutSeconds $TimeoutSeconds -CaptureThread
+    $threadId = Invoke-ParallelCodexProcess -Executable $exe -Arguments $cliArgs -JobDir $JobDir -Prompt $Prompt -TimeoutSeconds $TimeoutSeconds -CaptureThread -ImageRoot (Join-Path $codexHome 'generated_images')
     if (Test-Path -LiteralPath (Join-Path $JobDir 'cancel.request')) { throw [OperationCanceledException]::new('Codex generation cancelled.') }
     Copy-ParallelCodexArtifact $codexHome $threadId $JobDir $started
 }
@@ -361,19 +374,24 @@ function Invoke-ParallelCodex {
         }
     }
     if (Test-Path -LiteralPath $cancel) { throw [OperationCanceledException]::new('Codex generation cancelled.') }
-    if (-not (Test-Path -LiteralPath $resultPath -PathType Leaf)) { throw 'Codex did not return result metadata.' }
-    Assert-ParallelCodexPlainPath $resultPath
-    $file = Get-Item -LiteralPath $resultPath -Force -ErrorAction Stop
-    if ($file.Length -lt 2 -or $file.Length -gt 16384) { throw 'Codex result metadata has invalid size.' }
-    try {
-        $json = [IO.File]::ReadAllText($resultPath, [Text.UTF8Encoding]::new($false,$true))
-        $result = ConvertFrom-Json -InputObject $json -ErrorAction Stop
-    } catch { throw 'Codex result metadata is malformed.' }
-    if ($result -isnot [PSCustomObject] -or @($result.PSObject.Properties | Where-Object { $_.Name -notin @('concept','imagePrompt') }).Count -ne 0 -or
-        -not $result.PSObject.Properties['concept'] -or $result.concept -isnot [string] -or [string]::IsNullOrWhiteSpace($result.concept) -or
-        $result.concept.Length -gt 600 -or $result.concept -match '[\x00-\x1f\x7f]') {
-        throw 'Codex result metadata has invalid concept or unexpected properties.'
-    }
+    $result = $null
+    if (Test-Path -LiteralPath $resultPath -PathType Leaf) {
+        Assert-ParallelCodexPlainPath $resultPath
+        $file = Get-Item -LiteralPath $resultPath -Force -ErrorAction Stop
+        if ($file.Length -lt 2 -or $file.Length -gt 16384) { throw 'Codex result metadata has invalid size.' }
+        try {
+            $json = [IO.File]::ReadAllText($resultPath, [Text.UTF8Encoding]::new($false,$true))
+            $result = ConvertFrom-Json -InputObject $json -ErrorAction Stop
+        } catch { throw 'Codex result metadata is malformed.' }
+        if ($result -isnot [PSCustomObject] -or @($result.PSObject.Properties | Where-Object { $_.Name -notin @('concept','imagePrompt') }).Count -ne 0 -or
+            -not $result.PSObject.Properties['concept'] -or $result.concept -isnot [string] -or [string]::IsNullOrWhiteSpace($result.concept) -or
+            $result.concept.Length -gt 600 -or $result.concept -match '[\x00-\x1f\x7f]') {
+            throw 'Codex result metadata has invalid concept or unexpected properties.'
+        }
+    } elseif (Test-Path -LiteralPath $imagePath -PathType Leaf) {
+        # The image arrived but Codex never sent its final message.
+        $result = [PSCustomObject]@{ concept = 'ParallelLife wallpaper (Codex did not return a description).'; imagePrompt = $null }
+    } else { throw 'Codex did not return result metadata.' }
     # Never resolve a model-supplied path, even if it looks local.
     if (-not (Test-Path -LiteralPath $imagePath -PathType Leaf)) { throw 'Codex did not produce the required job-local image.' }
     Assert-ParallelCodexPlainPath $imagePath

@@ -44,6 +44,10 @@ class App:
     def __init__(self, window: tk.Tk, root: Path, checkout: Path):
         self.window, self.root, self.checkout = window, root, checkout
         self.enabled = active()
+        # On Windows, generation and feedback run through the proven PowerShell
+        # worker (the same one the daily task uses, with its Codex retries).
+        self.legacy_worker = checkout / "Generate.ps1"
+        self.can_generate = self.enabled or (os.name == "nt" and self.legacy_worker.is_file())
         self.process = None
         self.update_queue = queue.SimpleQueue()
         self.update_busy = False
@@ -75,7 +79,7 @@ class App:
         self.settings = read_settings(root)
         self.codex = tk.StringVar(value=self.settings["codexPath"])
         version = (checkout / "VERSION").read_text().strip()
-        window.title("ParallelLife v" + version + (" — Python preview" if not self.enabled else ""))
+        window.title("ParallelLife v" + version + (" — Python preview" if not self.can_generate else ""))
         window.geometry("1080x760")
         window.minsize(800, 620)
         from tkinter import font
@@ -204,21 +208,21 @@ class App:
                 self.loaded_path = path
                 self.resize_preview()
             status_path = self.root / "status.json"
-            if self.enabled and status_path.exists():
+            if self.can_generate and status_path.exists():
                 plain(status_path)
                 value = json.loads(status_path.read_text(encoding="utf-8-sig"))
                 self.status.configure(text=str(value.get("message", "Ready."))[:400])
-            elif not self.enabled:
+            elif not self.can_generate:
                 self.status.configure(text="Python preview: gallery and Codex diagnostics are available. Personal generation and scheduling require native acceptance.")
             else:
                 self.status.configure(text="Ready.")
         except (OSError, ValueError, KeyError, TypeError):
             self.status.configure(text="Local history or wallpaper could not be read.")
         busy = self.process is not None
-        self.generate_button.configure(state="normal" if self.enabled and not busy else "disabled")
-        self.cancel_button.configure(state="normal" if self.enabled and busy and self.job_id and not self.cancel_pending else "disabled")
+        self.generate_button.configure(state="normal" if self.can_generate and not busy else "disabled")
+        self.cancel_button.configure(state="normal" if self.can_generate and busy and self.job_id and not self.cancel_pending else "disabled")
         for button in self.feedback_buttons:
-            button.configure(state="normal" if self.enabled and self.selected and not busy else "disabled")
+            button.configure(state="normal" if self.can_generate and self.selected and not busy else "disabled")
 
     def resize_preview(self, _=None):
         w, h = self.preview.winfo_width(), self.preview.winfo_height()
@@ -761,10 +765,18 @@ class App:
         threading.Thread(target=work, daemon=True).start()
 
     def start_worker(self, mode, *args):
-        if self.installing_update or not self.enabled or self.process is not None:
+        if self.installing_update or not self.can_generate or self.process is not None:
             return
-        cmd = [sys.executable, "-m", "parallellife", "worker", "--mode", mode,
-               "--data-root", str(self.root), *args]
+        if self.enabled:
+            cmd = [sys.executable, "-m", "parallellife", "worker", "--mode", mode,
+                   "--data-root", str(self.root), *args]
+        else:
+            names = {"--job-id": "-JobId", "--feedback-id": "-FeedbackId", "--rating": "-Rating"}
+            powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+            cmd = [str(powershell), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+                   "-ExecutionPolicy", "RemoteSigned", "-File", str(self.legacy_worker),
+                   "-Mode", mode.capitalize(), "-DataRoot", str(self.root),
+                   *(names.get(arg, arg) for arg in args)]
         self.process = subprocess.Popen(cmd, cwd=self.checkout, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                         start_new_session=os.name != "nt",
@@ -793,7 +805,7 @@ class App:
             self.alert("Could not launch the feedback worker.")
 
     def cancel(self):
-        if self.enabled and self.job_id and self.process and self.process.poll() is None:
+        if self.can_generate and self.job_id and self.process and self.process.poll() is None:
             self.cancel_pending = True
             self.refresh()
 
@@ -845,18 +857,37 @@ class App:
         self.poll_after = self.window.after(750, self.poll)
 
 
+def window_icons(path: Path) -> list:
+    """Every frame of the .ico, largest first, so Windows never upscales a small one."""
+    try:
+        with Image.open(path) as ico:
+            sizes = sorted(ico.info.get("sizes", ()), reverse=True)
+            frames = []
+            for size in sizes:
+                ico.size = size
+                frames.append(ImageTk.PhotoImage(ico.convert("RGBA")))
+            return frames
+    except (OSError, ValueError, tk.TclError):
+        return []
+
+
 def launch(root: Path, checkout: Path, *, check_ui=False) -> int:
     if not root.is_absolute():
         raise ValueError("Data root must be absolute.")
+    if os.name == "nt":
+        import ctypes
+        try:
+            # Own taskbar identity (not pythonw's) and crisp rendering on scaled displays.
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Bl0ck154.ParallelLife")
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except (AttributeError, OSError):
+            pass
     window = tk.Tk()
     if check_ui:
         window.withdraw()
-    icon = checkout / "assets" / "ParallelLife.ico"
-    if os.name == "nt" and icon.is_file():
-        try:
-            window.iconbitmap(default=str(icon))
-        except tk.TclError:
-            pass
+    window.icon_images = window_icons(checkout / "assets" / "ParallelLife.ico")
+    if window.icon_images:
+        window.iconphoto(True, *window.icon_images)
     app = App(window, root, checkout)
     if check_ui:
         window.deiconify()
