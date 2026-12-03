@@ -6,7 +6,7 @@ One Python desktop application for personalized AI wallpapers on Windows, macOS 
 
 ## Run the application
 
-Install Python 3.12 or newer with Tkinter. On Linux, your distribution may package Tkinter separately (for example, python3-tk on Ubuntu). Install the official Codex CLI (0.163.0 or newer) and sign in with ChatGPT if not already signed in.
+Install Python 3.11 or newer with Tkinter. On Linux, your distribution may package Tkinter separately (for example, python3-tk on Ubuntu). Install the official Codex CLI (0.163.0 or newer) and sign in with ChatGPT if not already signed in.
 
 Clone the repository with Git (an extracted archive does not support in-app updates) and, from the checkout, install the small Python dependencies once:
 

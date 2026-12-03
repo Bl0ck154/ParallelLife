@@ -21,5 +21,5 @@ If failed <> 0 Then
 End If
 On Error GoTo 0
 If failed <> 0 Then
-    MsgBox "Install Python 3.12 or newer with Tkinter, then install requirements.txt. See README.md.", 48, "ParallelLife"
+    MsgBox "Install Python 3.11 or newer with Tkinter, then install requirements.txt. See README.md.", 48, "ParallelLife"
 End If
