@@ -86,7 +86,7 @@ function Invoke-ParallelCodexProcess {
     Assert-Integration ((Run-Integration @('-JobId',$id)) -eq 0) 'real worker and bridge contract accepts synthetic output'
     Assert-Integration (@(Get-Content (Join-Path $root 'attempts.txt')).Count -eq 2) 'transient Codex failure is retried once, then succeeds'
     $current = Get-PLCurrent $data
-    Assert-Integration ($current.Record.id -eq $id -and $current.Record.width -eq 80 -and $current.Record.height -eq 45) 'UI reads cropped wallpaper and history'
+    Assert-Integration ($current.Record.id -eq $id -and $current.Record.width -eq 160 -and $current.Record.height -eq 90) 'UI reads cropped wallpaper and history'
     Assert-Integration ((Read-PLStatus $data).state -eq 'succeeded') 'successful status'
     Assert-Integration ($current.Record.generation.reportedImagePrompt -eq 'Synthetic scene prompt' -and (Get-PLGenerationDetails $current.Record) -match 'Synthetic scene prompt') 'saved reported prompt reaches gallery details'
     Assert-Integration ((Run-Integration @('-Mode','Feedback','-FeedbackId',$id,'-Rating','favorite')) -eq 0) 'feedback uses worker'
@@ -110,6 +110,23 @@ function Invoke-ParallelCodexProcess {
     foreach ($prop in $next.misses.PSObject.Properties) {
         if ($prop.Value -ne 0) { Assert-Integration ($prop.Value -eq $rotation.misses.PSObject.Properties[$prop.Name].Value + 1) 'Miss counter increment persisted' }
     }
+    # Prepared-in-advance queue: generate+apply, then keep two ready; next run switches instantly.
+    $queue = Join-Path $data 'queue'
+    $settings.prefetchCount = 2
+    Save-PLSettings $data $settings
+    $appliedBefore = @(Get-Content (Join-Path $root 'applied.txt')).Count
+    Assert-Integration ((Run-Integration) -eq 0) 'manual run with prefetch succeeds'
+    Assert-Integration (@(Get-Content (Join-Path $root 'applied.txt')).Count -eq $appliedBefore + 1) 'prefetch run applies exactly one wallpaper'
+    $ready = @(Get-ChildItem -LiteralPath $queue -Filter '*.json' | Sort-Object LastWriteTime)
+    Assert-Integration ($ready.Count -eq 2 -and @(Get-ChildItem -LiteralPath $queue -Filter '*.jpg').Count -eq 2) 'two wallpapers prepared in advance'
+    Assert-Integration ((Read-PLStatus $data).message -match '2 ready in advance') 'status reports the prepared queue'
+    $nextId = (Get-Content -LiteralPath $ready[0].FullName -Raw | ConvertFrom-Json).id
+    $attemptsBefore = @(Get-Content (Join-Path $root 'attempts.txt')).Count
+    Assert-Integration ((Run-Integration) -eq 0) 'next manual run succeeds'
+    $current = Get-PLCurrent $data
+    Assert-Integration ($current.Record.id -eq $nextId -and (Test-Path (Join-Path (Join-Path $data 'wallpapers') ($nextId + '.jpg')))) 'next run installs the oldest prepared wallpaper'
+    Assert-Integration (@(Get-Content (Join-Path $root 'attempts.txt')).Count -eq $attemptsBefore + 2) 'only the refill calls Codex (one transient failure + success)'
+    Assert-Integration (@(Get-ChildItem -LiteralPath $queue -Filter '*.json').Count -eq 2) 'queue topped back up to two'
     Write-Host 'Integration PASS (offline, no real Codex or desktop changes)'
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue

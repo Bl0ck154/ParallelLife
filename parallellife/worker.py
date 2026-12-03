@@ -12,7 +12,7 @@ import tempfile
 import time
 from uuid import UUID, uuid4
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 
 from .bridge import Cancelled, GenerationError, IsolationUnverified, Result, check_cancel, job_file
 from .creative import direction
@@ -175,13 +175,17 @@ def crop(source: Path, target: Path, size: tuple[int, int]) -> tuple[int, int]:
         raise ValueError("Invalid display dimensions.")
     with decode(source) as image:
         ratio = w / h
-        width = max(1, int(min(w, image.width, image.height * ratio)))
-        height = max(1, round(width / ratio))
-        # Never enlarge either image dimension.
-        height = min(height, image.height, h)
+        # Center crop to the screen ratio and resample to the screen size
+        # (Codex images are a little under Full HD); never enlarge more than 2x.
+        crop_width = min(image.width, image.height * ratio)
+        width = max(1, int(min(w, crop_width * 2)))
+        height = max(1, min(round(width / ratio), h))
         with ImageOps.fit(image, (width, height), method=Image.Resampling.LANCZOS) as cropped:
+            if width > crop_width:
+                # Light sharpening offsets the softness of enlargement.
+                cropped = cropped.filter(ImageFilter.UnsharpMask(radius=1.2, percent=60, threshold=2))
             with target.open("xb") as file:
-                cropped.save(file, format="JPEG", quality=90)
+                cropped.save(file, format="JPEG", quality=92)
     return width, height
 
 

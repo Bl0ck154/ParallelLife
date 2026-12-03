@@ -159,6 +159,7 @@ function Get-Settings {
     $defaults = @{
         schemaVersion=1; codexPath=''; referenceConsent=$false; consentFingerprint='';
         autoEnabled=$false; intervalHours=24; dailyTime='09:00'; maxHistory=100; creativeFreedom=$true
+        prefetchCount=0
     }
     $path = Join-Path $DataRoot 'settings.json'
     if (Test-Path -LiteralPath $path) {
@@ -173,7 +174,8 @@ function Get-Settings {
         $defaults.codexPath -isnot [string] -or $defaults.consentFingerprint -isnot [string] -or
         ($defaults.intervalHours -isnot [int] -and $defaults.intervalHours -isnot [long]) -or $defaults.intervalHours -notin @(6,12,24,168) -or
         $defaults.dailyTime -isnot [string] -or $defaults.dailyTime -notmatch '^(?:[01]\d|2[0-3]):[0-5]\d$' -or
-        ($defaults.maxHistory -isnot [int] -and $defaults.maxHistory -isnot [long]) -or $defaults.maxHistory -lt 1 -or $defaults.maxHistory -gt 100) {
+        ($defaults.maxHistory -isnot [int] -and $defaults.maxHistory -isnot [long]) -or $defaults.maxHistory -lt 1 -or $defaults.maxHistory -gt 100 -or
+        ($defaults.prefetchCount -isnot [int] -and $defaults.prefetchCount -isnot [long]) -or $defaults.prefetchCount -lt 0 -or $defaults.prefetchCount -gt 3) {
         throw 'Invalid settings values.'
     }
     $defaults
@@ -285,17 +287,26 @@ function Save-Cropped([string]$Source, [string]$Target, [int]$Width, [int]$Heigh
         $ratio = [double]$Width / $Height
         $cropWidth = [Math]::Min([double]$img.Width, $img.Height * $ratio)
         $cropHeight = $cropWidth / $ratio
-        # Do not upscale; preserve available pixels, center crop to target ratio.
-        $outWidth = [Math]::Max(1, [int][Math]::Floor([Math]::Min($Width, $cropWidth)))
+        # Center crop to the screen ratio and resample to the screen size; Codex
+        # images are a little smaller than Full HD. Never enlarge more than 2x.
+        $outWidth = [Math]::Max(1, [int][Math]::Floor([Math]::Min($Width, $cropWidth * 2)))
         $outHeight = [Math]::Max(1, [int][Math]::Round($outWidth / $ratio))
         $canvas = [Drawing.Bitmap]::new($outWidth, $outHeight)
         try {
             $graphics = [Drawing.Graphics]::FromImage($canvas)
             try {
                 $graphics.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                $graphics.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+                $graphics.CompositingQuality = [Drawing.Drawing2D.CompositingQuality]::HighQuality
+                $graphics.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::HighQuality
                 $src = [Drawing.RectangleF]::new([single](($img.Width-$cropWidth)/2), [single](($img.Height-$cropHeight)/2), [single]$cropWidth, [single]$cropHeight)
-                $dst = [Drawing.RectangleF]::new(0,0,$outWidth,$outHeight)
-                $graphics.DrawImage($img, $dst, $src, [Drawing.GraphicsUnit]::Pixel)
+                # Mirror edge pixels during resampling so the border has no dark halo.
+                $attributes = [Drawing.Imaging.ImageAttributes]::new()
+                try {
+                    $attributes.SetWrapMode([Drawing.Drawing2D.WrapMode]::TileFlipXY)
+                    $graphics.DrawImage($img, [Drawing.Rectangle]::new(0,0,$outWidth,$outHeight),
+                        $src.X, $src.Y, $src.Width, $src.Height, [Drawing.GraphicsUnit]::Pixel, $attributes)
+                } finally { $attributes.Dispose() }
             } finally { $graphics.Dispose() }
             $canvas.Save($Target, [Drawing.Imaging.ImageFormat]::Png)
         } finally { $canvas.Dispose() }
@@ -337,10 +348,119 @@ function Remove-OldImages($Previous, $Kept, [string]$Archive) {
 function Test-Cancel([string]$JobDir) {
     Test-Path -LiteralPath (Join-Path $JobDir 'cancel.request')
 }
+function Get-WorkerFailureMessage($Exception, [string]$Stage) {
+    $message = "Worker failed during $Stage."
+    if ($Stage -eq 'generation') {
+        # Only known local bridge error codes become user-visible; never leak raw CLI output.
+        switch ($Exception.Data['ParallelLifeCode']) {
+            'CodexCapabilityUnverified' { $message = 'Use official Codex CLI 0.163.0 or newer. Could not verify its version. No photos were submitted.' }
+            'CodexLoginRequired' { $message = 'Sign in to Codex with ChatGPT using codex login. No photos were submitted.' }
+            'CodexTimeout' { $message = 'Codex timed out. Try again; the previous wallpaper is unchanged.' }
+            'CodexFailed' { $message = 'Codex could not complete generation. Check CLI login, image quota and Windows sandbox setup.' }
+            'CodexImageMissing' { $message = 'Codex did not save an image for this session. Check image availability and quota.' }
+            'CodexNotFound' { $message = 'Codex CLI not found. Choose the installed native codex.exe in the app.' }
+        }
+    }
+    $message
+}
+function Get-QueuedItems([string]$QueueDir) {
+    # Wallpapers prepared in advance: <id>.jpg plus <id>.json metadata, oldest first.
+    if (-not (Test-Path -LiteralPath $QueueDir)) { return }
+    if (-not (Assert-PlainPath $QueueDir).PSIsContainer) { throw 'Invalid queue folder.' }
+    $items = foreach ($meta in @(Get-ChildItem -LiteralPath $QueueDir -Force -File -Filter '*.json')) {
+        try {
+            [void](Assert-PlainPath $meta.FullName)
+            $item = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($meta.FullName)) -ErrorAction Stop
+            $id = Get-GuidText $item.id
+            $image = Join-Path $QueueDir ($id + '.jpg')
+            if ($meta.BaseName -ne $id -or $item.imageFile -ne ($id + '.jpg') -or -not (Test-Path -LiteralPath $image -PathType Leaf) -or
+                $item.concept -isnot [string] -or [string]::IsNullOrWhiteSpace($item.concept)) { continue }
+            [void](Assert-PlainPath $image)
+            [void][DateTimeOffset]::Parse($item.queuedUtc)
+            $item
+        } catch { Write-Warning 'Skipped an invalid prepared wallpaper.' }
+    }
+    @($items) | Sort-Object -Property @{Expression={ [DateTimeOffset]::Parse($_.queuedUtc).UtcDateTime }}
+}
+function New-GeneratedWallpaper {
+    # One Codex generation into $Target (cropped JPEG). Returns its record without createdUtc.
+    param($Settings, $Context, [string]$JobDir, [string]$Id, [string]$Target)
+    $targetOwned = $false; $jobOwned = $false
+    try {
+        $script:Stage = 'job preparation'
+        Ensure-Directory $JobDir
+        # Never adopt or delete someone else's leftover job directory.
+        if (@(Get-ChildItem -LiteralPath $JobDir -Force | Where-Object { $_.Name -ne 'cancel.request' }).Count -gt 0) { throw 'Stale job directory.' }
+        $jobOwned = $true
+        if (Test-Cancel $JobDir) { throw [OperationCanceledException]::new() }
+        $script:Stage = 'reference consent or image validation'
+        $refs = @(Stage-References $JobDir $Settings)
+        $script:Stage = 'generation'
+        . (Join-Path $PSScriptRoot 'Codex.ps1')
+        $display = Get-ParallelDisplaySize
+        if ($display.Width -lt 1 -or $display.Height -lt 1) { throw 'Invalid display size.' }
+        $recent = @($Context | Select-Object -First 30 | Select-Object concept,favorite,rating)
+        $baseDirector = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Director.md'))
+        $priorRotation = $null
+        if ($Context.Count -gt 0 -and $Context[0].PSObject.Properties['creativeRotation']) { $priorRotation = $Context[0].creativeRotation }
+        $direction = Get-CreativeDirection -BaseText $baseDirector -PriorState $priorRotation -AsRecord
+        $director = $direction.Text
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $result = Invoke-ParallelCodex -JobDir $JobDir -DirectorText $director -References $refs -HistoryJson (ConvertTo-Json -InputObject $recent -Depth 4 -Compress) -Width $display.Width -Height $display.Height -CodexPath $Settings.codexPath -TimeoutSeconds 360 -MaxAttempts 5
+        if (Test-Cancel $JobDir) { throw [OperationCanceledException]::new() }
+        $generationSeconds = [math]::Round($clock.Elapsed.TotalSeconds,1)
+        $script:Stage = 'generated image validation'
+        if ($result -isnot [pscustomobject] -or $result.Concept -isnot [string] -or [string]::IsNullOrWhiteSpace($result.Concept) -or $result.Concept.Length -gt 600) { throw 'Invalid generation metadata.' }
+        $source = Get-ManagedImagePath $result.ImagePath $JobDir
+        if ($refs -contains $source) { throw 'Generation returned an input reference.' }
+        $tempImage = Join-Path $JobDir ('validated-' + [guid]::NewGuid().ToString('D') + '.png')
+        $size = Save-Cropped $source $tempImage $display.Width $display.Height
+        if (Test-Cancel $JobDir) { throw [OperationCanceledException]::new() }
+        $script:Stage = 'image storage'
+        if (Test-Path -LiteralPath $Target) { throw 'Image target already exists.' }
+        Save-ParallelJpeg -Source $tempImage -Target $Target -Quality 90
+        $targetOwned = $true
+        $record = [pscustomobject]@{id=$Id;createdUtc=$null;concept=$result.Concept;imageFile=($Id+'.jpg');favorite=$false;rating=$null;width=$size.Width;height=$size.Height}
+        # Optional local metadata belongs to this image and follows its retention.
+        # No reference paths, raw CLI output or prior history are persisted here.
+        $reported = $null
+        if ($result.PSObject.Properties['ImagePrompt'] -and $result.ImagePrompt -is [string] -and
+            -not [string]::IsNullOrWhiteSpace($result.ImagePrompt) -and $result.ImagePrompt.Length -le 4000) {
+            $reported = $result.ImagePrompt
+        }
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $directorVersion = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($baseDirector))).Replace('-','').ToLowerInvariant() }
+        finally { $sha.Dispose() }
+        $record | Add-Member -NotePropertyName generation -NotePropertyValue ([pscustomobject]@{
+            creativeMode=$direction.CreativeMode;presenceMode=$direction.PresenceMode
+            directorPrompt=$director;directorVersion=$directorVersion
+            reportedImagePrompt=$reported;generationSeconds=$generationSeconds
+            referenceCount=$refs.Count;displayWidth=$display.Width;displayHeight=$display.Height
+        })
+        $record | Add-Member -NotePropertyName creativeRotation -NotePropertyValue $direction.Rotation
+        $targetOwned = $false
+        $record
+    } finally {
+        if ($targetOwned -and [IO.File]::Exists($Target)) { try { [IO.File]::Delete($Target) } catch { Write-Warning 'Partial image retained.' } }
+        if ($jobOwned) {
+            # A cancel marker left by the UI survives so the caller can see it.
+            $cancelled = Test-Cancel $JobDir
+            try { if (Test-Path -LiteralPath $JobDir) { Remove-JobTree $JobDir } } catch { Write-Warning 'Job cleanup incomplete; retained locally.' }
+            if ($cancelled) { Ensure-Directory $JobDir; [IO.File]::WriteAllText((Join-Path $JobDir 'cancel.request'), '') }
+        }
+    }
+}
+function Save-History($Records, $Settings, [string]$CurrentId, [string]$Archive, $Previous) {
+    $kept = @(Get-Retention $Records $Settings.maxHistory $CurrentId)
+    Write-JsonAtomic (Join-Path $DataRoot 'history.json') $kept
+    Remove-OldImages $Previous $kept $Archive
+    $kept
+}
 function Invoke-Worker {
-    $mutex = $null; $locked = $false; $jobDir = $null; $ownedJob = $false
+    $mutex = $null; $locked = $false; $jobDir = $null
     $statusOwned = $false; $archiveImage = $null; $archiveOwned = $false; $applied = $false
-    $stage = 'initialization'; $previousWallpaper = ''
+    $script:Stage = 'initialization'; $previousWallpaper = ''; $installed = ''
+    $fromQueue = $false; $queueDir = $null; $archive = $null
     try {
         if (-not [IO.Path]::IsPathRooted($DataRoot)) { throw 'DataRoot must be absolute.' }
         $script:DataRoot = [IO.Path]::GetFullPath($DataRoot)
@@ -358,10 +478,10 @@ function Invoke-Worker {
         }
         Ensure-Directory $DataRoot
         if ($Mode -ne 'Feedback') { $statusOwned = $true }
-        $stage = 'settings'
+        $script:Stage = 'settings'
         $settings = Get-Settings
         if ($Mode -eq 'Scheduled' -and -not $settings.autoEnabled) { return 0 }
-        $stage = 'history'
+        $script:Stage = 'history'
         $history = @(Get-History)
         $latest = @(Sort-History $history)
         if ($latest.Count -gt 0) { $previousWallpaper = $latest[0].imageFile }
@@ -382,94 +502,94 @@ function Invoke-Worker {
             if (Test-Path -LiteralPath $archive) { Remove-OldImages $history $kept $archive }
             return 0
         }
-        if ($Mode -eq 'Scheduled' -and -not (Test-Due $settings $history ([DateTimeOffset]::Now))) { return 0 }
+        $script:Stage = 'prepared wallpapers'
+        $queueDir = Join-Path $DataRoot 'queue'
+        $queued = @(Get-QueuedItems $queueDir)
+        $due = ($Mode -ne 'Scheduled') -or (Test-Due $settings $history ([DateTimeOffset]::Now))
+        if (-not $due -and $queued.Count -ge $settings.prefetchCount) { return 0 }
         $statusOwned = $true
-        Set-Status 'running' 'Preparing generation.' $previousWallpaper
-        $stage = 'job preparation'
         $jobs = Join-Path $DataRoot 'jobs'; $archive = Join-Path $DataRoot 'wallpapers'
         Ensure-Directory $jobs; Ensure-Directory $archive
         $jobDir = Join-Path $jobs $JobId
-        $archiveImage = Join-Path $archive ($JobId + '.jpg')
-        if ((Test-Path -LiteralPath $archiveImage) -or @($history | Where-Object { $_.id -eq $JobId }).Count -gt 0) { throw 'Job ID already used.' }
-        Ensure-Directory $jobDir
-        if (@(Get-ChildItem -LiteralPath $jobDir -Force | Where-Object { $_.Name -ne 'cancel.request' }).Count -gt 0) { throw 'Stale job directory.' }
-        $ownedJob = $true
-        if (Test-Cancel $jobDir) { throw [OperationCanceledException]::new() }
-        $stage = 'reference consent or image validation'
+        if ((Test-Path -LiteralPath (Join-Path $archive ($JobId + '.jpg'))) -or @($history | Where-Object { $_.id -eq $JobId }).Count -gt 0) { throw 'Job ID already used.' }
         Add-Type -AssemblyName System.Drawing
-        $refs = @(Stage-References $jobDir $settings)
-        $stage = 'generation'
-        . (Join-Path $PSScriptRoot 'Codex.ps1')
         . (Join-Path $PSScriptRoot 'Wallpaper.ps1')
-        $display = Get-ParallelDisplaySize
-        if ($display.Width -lt 1 -or $display.Height -lt 1) { throw 'Invalid display size.' }
-        $recent = @($latest | Select-Object -First 30 | Select-Object concept,favorite,rating)
-        $baseDirector = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Director.md'))
-        $priorRotation = $null
-        if ($latest.Count -gt 0 -and $latest[0].PSObject.Properties['creativeRotation']) { $priorRotation = $latest[0].creativeRotation }
-        $direction = Get-CreativeDirection -BaseText $baseDirector -PriorState $priorRotation -AsRecord
-        $director = $direction.Text
-        $clock = [Diagnostics.Stopwatch]::StartNew()
-        if (Test-Cancel $jobDir) { throw [OperationCanceledException]::new() }
-        $result = Invoke-ParallelCodex -JobDir $jobDir -DirectorText $director -References $refs -HistoryJson (ConvertTo-Json -InputObject $recent -Depth 4 -Compress) -Width $display.Width -Height $display.Height -CodexPath $settings.codexPath -TimeoutSeconds 360 -MaxAttempts 5
-        if (Test-Cancel $jobDir) { throw [OperationCanceledException]::new() }
-        $generationSeconds = [math]::Round($clock.Elapsed.TotalSeconds,1)
-        $stage = 'generated image validation'
-        if ($result -isnot [pscustomobject] -or $result.Concept -isnot [string] -or [string]::IsNullOrWhiteSpace($result.Concept) -or $result.Concept.Length -gt 600) { throw 'Invalid generation metadata.' }
-        $source = Get-ManagedImagePath $result.ImagePath $jobDir
-        if ($refs -contains $source) { throw 'Generation returned an input reference.' }
-        $tempImage = Join-Path $jobDir ('validated-' + [guid]::NewGuid().ToString('D') + '.png')
-        $size = Save-Cropped $source $tempImage $display.Width $display.Height
-        if (Test-Cancel $jobDir) { throw [OperationCanceledException]::new() }
-        $stage = 'wallpaper application'
-        [void](Assert-PlainPath $archive)
-        Save-ParallelJpeg -Source $tempImage -Target $archiveImage -Quality 90
-        [IO.File]::Delete($tempImage)
-        $archiveOwned = $true
-        if (Test-Cancel $jobDir) { throw [OperationCanceledException]::new() }
-        Set-ParallelWallpaper -Path $archiveImage
-        $applied = $true
-        $stage = 'history persistence'
-        $record = [pscustomobject]@{id=$JobId;createdUtc=[DateTime]::UtcNow.ToString('o');concept=$result.Concept;imageFile=($JobId+'.jpg');favorite=$false;rating=$null;width=$size.Width;height=$size.Height}
-        # Optional local metadata belongs to this image and follows its retention.
-        # No reference paths, raw CLI output or prior history are persisted here.
-        $reported = $null
-        if ($result.PSObject.Properties['ImagePrompt'] -and $result.ImagePrompt -is [string] -and
-            -not [string]::IsNullOrWhiteSpace($result.ImagePrompt) -and $result.ImagePrompt.Length -le 4000) {
-            $reported = $result.ImagePrompt
+        if ($due) {
+            if ($queued.Count -gt 0) {
+                # Instant change: install the oldest wallpaper prepared in advance.
+                $script:Stage = 'prepared wallpaper'
+                Set-Status 'running' 'Switching to the next prepared wallpaper.' $previousWallpaper
+                $item = $queued[0]
+                $archiveImage = Join-Path $archive $item.imageFile
+                [void](Assert-PlainPath $archive)
+                [IO.File]::Move((Join-Path $queueDir $item.imageFile), $archiveImage)
+                $archiveOwned = $true
+                $record = $item | Select-Object -Property * -ExcludeProperty queuedUtc
+                $queued = @($queued | Select-Object -Skip 1)
+                $fromQueue = $true
+            } else {
+                Set-Status 'running' 'Preparing generation.' $previousWallpaper
+                $archiveImage = Join-Path $archive ($JobId + '.jpg')
+                $record = New-GeneratedWallpaper -Settings $settings -Context $latest -JobDir $jobDir -Id $JobId -Target $archiveImage
+                $archiveOwned = $true
+                $fromQueue = $false
+            }
+            $script:Stage = 'wallpaper application'
+            Set-ParallelWallpaper -Path $archiveImage
+            $applied = $true
+            $script:Stage = 'history persistence'
+            $record.createdUtc = [DateTime]::UtcNow.ToString('o')
+            $all = @($record) + $history
+            $history = @(Save-History $all $settings $record.id $archive $all)
+            $latest = @(Sort-History $history)
+            if ($fromQueue) { [IO.File]::Delete((Join-Path $queueDir ($record.id + '.json'))) }
+            $installed = $record.imageFile
+            Set-Status 'succeeded' 'Wallpaper installed.' $installed
         }
-        $sha = [Security.Cryptography.SHA256]::Create()
-        try { $directorVersion = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($baseDirector))).Replace('-','').ToLowerInvariant() }
-        finally { $sha.Dispose() }
-        $record | Add-Member -NotePropertyName generation -NotePropertyValue ([pscustomobject]@{
-            creativeMode=$direction.CreativeMode;presenceMode=$direction.PresenceMode
-            directorPrompt=$director;directorVersion=$directorVersion
-            reportedImagePrompt=$reported;generationSeconds=$generationSeconds
-            referenceCount=$refs.Count;displayWidth=$display.Width;displayHeight=$display.Height
-        })
-        $record | Add-Member -NotePropertyName creativeRotation -NotePropertyValue $direction.Rotation
-        $all = @($record) + $history
-        $kept = @(Get-Retention $all $settings.maxHistory $JobId)
-        Write-JsonAtomic (Join-Path $DataRoot 'history.json') $kept
-        Remove-OldImages $all $kept $archive
-        Set-Status 'succeeded' 'Wallpaper installed.' $record.imageFile
+        # Stay ahead: top up the wallpapers prepared in advance.
+        $current = if ($installed) { $installed } else { $previousWallpaper }
+        $prepared = 0
+        while ($queued.Count -lt $settings.prefetchCount) {
+            if (Test-Cancel $jobDir) { throw [OperationCanceledException]::new() }
+            $lead = if ($installed) { 'Wallpaper installed. ' } else { '' }
+            Set-Status 'running' ($lead + "Preparing wallpaper $($queued.Count + 1) of $($settings.prefetchCount) in advance.") $current
+            Ensure-Directory $queueDir
+            $id = [guid]::NewGuid().ToString('D')
+            $context = @()
+            for ($i = $queued.Count - 1; $i -ge 0; $i--) { $context += $queued[$i] }
+            $context += $latest
+            try {
+                $item = New-GeneratedWallpaper -Settings $settings -Context $context -JobDir $jobDir -Id $id -Target (Join-Path $queueDir ($id + '.jpg'))
+            } catch [OperationCanceledException] {
+                throw
+            } catch {
+                # Keep what is installed; hourly scheduled runs retry the top-up.
+                $reason = Get-WorkerFailureMessage $_.Exception $script:Stage
+                if ($installed -or -not $due) {
+                    $state = if ($installed) { 'succeeded' } else { 'idle' }
+                    Set-Status $state ($lead + "Next wallpaper not ready yet; retrying within an hour. $reason") $current
+                    return 0
+                }
+                throw
+            }
+            $item | Add-Member -NotePropertyName queuedUtc -NotePropertyValue ([DateTime]::UtcNow.ToString('o'))
+            Write-JsonAtomic (Join-Path $queueDir ($id + '.json')) $item
+            $queued += $item
+            $prepared++
+        }
+        $ready = "$($queued.Count) ready in advance."
+        if ($installed) { Set-Status 'succeeded' ("Wallpaper installed. " + $ready) $installed }
+        elseif ($prepared -gt 0) { Set-Status 'idle' ("Next wallpapers prepared. " + $ready) $current }
         return 0
     } catch {
-        $cancelled = (-not $applied -and $ownedJob -and (Test-Cancel $jobDir))
-        $state = 'failed'; $message = "Worker failed during $stage."
-        if ($stage -eq 'generation') {
-            # Only known local bridge error codes become user-visible; never leak raw CLI output.
-            switch ($_.Exception.Data['ParallelLifeCode']) {
-                'CodexCapabilityUnverified' { $message = 'Use official Codex CLI 0.163.0 or newer. Could not verify its version. No photos were submitted.' }
-                'CodexLoginRequired' { $message = 'Sign in to Codex with ChatGPT using codex login. No photos were submitted.' }
-                'CodexTimeout' { $message = 'Codex timed out. Try again; the previous wallpaper is unchanged.' }
-                'CodexFailed' { $message = 'Codex could not complete generation. Check CLI login, image quota and Windows sandbox setup.' }
-                'CodexImageMissing' { $message = 'Codex did not save an image for this session. Check image availability and quota.' }
-                'CodexNotFound' { $message = 'Codex CLI not found. Choose the installed native codex.exe in the app.' }
-            }
-        }
+        $cancelled = (-not $applied -and $jobDir -and (Test-Cancel $jobDir)) -or ($_.Exception -is [OperationCanceledException])
+        $state = 'failed'; $message = Get-WorkerFailureMessage $_.Exception $script:Stage
         if ($cancelled) { $state = 'cancelled'; $message = 'Generation cancelled.' }
-        if ($applied) { $previousWallpaper = [IO.Path]::GetFileName($archiveImage); $message = 'Wallpaper installed, but local state persistence failed.' }
+        if ($applied) {
+            $previousWallpaper = [IO.Path]::GetFileName($archiveImage)
+            if ($cancelled) { $state = 'succeeded'; $message = 'Wallpaper installed. Preparing in advance was cancelled.' }
+            elseif ($script:Stage -eq 'history persistence') { $message = 'Wallpaper installed, but local state persistence failed.' }
+        }
         if ($statusOwned -and -not $previousWallpaper) {
             try {
                 $prior = Read-Json (Join-Path $DataRoot 'status.json')
@@ -478,19 +598,23 @@ function Invoke-Worker {
         }
         if ($statusOwned) { try { Set-Status $state $message $previousWallpaper } catch { Write-Warning 'Status could not be written.' } }
         [Console]::Error.WriteLine($message)
+        if ($applied) { return 0 }
         if ($cancelled) { return 2 }
         return 1
     } finally {
-        if ($ownedJob) {
-            # Never recursively traverse a generated junction. Delete only plain subtrees.
-            try {
-                if (-not $applied -and $archiveOwned -and [IO.File]::Exists($archiveImage)) {
-                    $safe = Get-ManagedImagePath $archiveImage $archive
-                    [IO.File]::Delete($safe)
-                }
-                Remove-JobTree $jobDir
-            } catch { Write-Warning 'Job cleanup incomplete; retained locally.' }
-        }
+        try {
+            if (-not $applied -and $archiveOwned -and $archiveImage -and [IO.File]::Exists($archiveImage) -and -not $fromQueue) {
+                $safe = Get-ManagedImagePath $archiveImage $archive
+                [IO.File]::Delete($safe)
+            }
+            if (-not $applied -and $fromQueue -and $archiveImage -and [IO.File]::Exists($archiveImage)) {
+                # Put an uninstalled prepared wallpaper back in the queue.
+                [IO.File]::Move($archiveImage, (Join-Path $queueDir ([IO.Path]::GetFileName($archiveImage))))
+            }
+            # Only a directory holding nothing but our cancel marker is ours to remove.
+            if ($jobDir -and (Test-Path -LiteralPath $jobDir) -and
+                @(Get-ChildItem -LiteralPath $jobDir -Force | Where-Object { $_.Name -ne 'cancel.request' }).Count -eq 0) { Remove-JobTree $jobDir }
+        } catch { Write-Warning 'Job cleanup incomplete; retained locally.' }
         if ($locked) { $mutex.ReleaseMutex() }
         if ($null -ne $mutex) { $mutex.Dispose() }
     }
