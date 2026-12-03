@@ -29,6 +29,47 @@ from .ui_model import references, gallery_image, diagnostic_summary, image_promp
 from .schedule import configure, current_plan
 
 
+def rating_symbol(key: str, active: bool) -> str:
+    # Text fallback when no colour-emoji font is installed.
+    return {"like": "\U0001F44D", "dislike": "\U0001F44E", "favorite": "\u2605" if active else "\u2606"}[key]
+
+
+EMOJI = {"like": "\U0001F44D", "dislike": "\U0001F44E", "favorite": "\u2B50"}
+EMOJI_FONTS = (r"C:\Windows\Fonts\seguiemj.ttf", "/System/Library/Fonts/Apple Color Emoji.ttc",
+               "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf", "/usr/share/fonts/noto/NotoColorEmoji.ttf")
+
+
+def emoji_images(size: int = 22) -> dict:
+    """Colour thumbs up/down and star as images (Tk draws emoji in monochrome): {key: (dimmed, full)}."""
+    from PIL import ImageDraw, ImageFont
+    for path in EMOJI_FONTS:
+        font = None
+        for font_size in (109, 160, 96):  # bitmap emoji fonts accept only their native size
+            try:
+                font = ImageFont.truetype(path, font_size)
+                break
+            except OSError:
+                continue
+        if font is None:
+            continue
+        images = {}
+        for key, char in EMOJI.items():
+            canvas = Image.new("RGBA", (font_size * 2, font_size * 2), (0, 0, 0, 0))
+            ImageDraw.Draw(canvas).text((font_size // 4, font_size // 4), char, font=font, embedded_color=True)
+            box = canvas.getbbox()
+            if not box:
+                break
+            glyph = ImageOps.contain(canvas.crop(box), (size, size), method=Image.Resampling.LANCZOS)
+            tile = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+            tile.paste(glyph, ((size - glyph.width) // 2, (size - glyph.height) // 2))
+            dim = tile.copy()
+            dim.putalpha(dim.getchannel("A").point(lambda a: a * 45 // 100))
+            images[key] = (ImageTk.PhotoImage(dim), ImageTk.PhotoImage(tile))
+        if len(images) == len(EMOJI):
+            return images
+    return {}
+
+
 def open_folder(path: Path) -> None:
     """Open a managed folder or image with the system's default app."""
     plain(path)
@@ -87,30 +128,62 @@ class App:
         from tkinter import font
         style = ttk.Style(window)
         style.theme_use("clam")
-        bg, ink, muted, accent = "#f4f6fa", "#172333", "#536479", "#285ba7"
+        # Flat, quiet palette taken from the icon: one indigo accent, hairline borders.
+        bg, ink, muted, accent, accent_dark = "#f7f8fb", "#1f2430", "#6b7385", "#4f46e5", "#4338ca"
+        line, hover, soft = "#e1e4ec", "#eef0f5", "#eef0ff"
+        self.palette = {"bg": bg, "ink": ink, "muted": muted, "accent": accent, "line": line, "soft": soft}
+        self.emoji = emoji_images()
         window.configure(bg=bg)
-        font.nametofont("TkDefaultFont", root=window).configure(size=10)
         default = font.nametofont("TkDefaultFont", root=window)
-        family = default.actual("family")
-        style.configure(".", background=bg, foreground=ink, font=default)
+        family = "Segoe UI" if os.name == "nt" else default.actual("family")
+        default.configure(family=family, size=10)
+        font.nametofont("TkTextFont", root=window).configure(family=family, size=10)
+        style.configure(".", background=bg, foreground=ink, font=default, focuscolor=bg, borderwidth=1)
         style.configure("TFrame", background=bg)
         style.configure("TLabel", background=bg, foreground=ink)
-        style.configure("Title.TLabel", font=(family, 18, "bold"))
-        style.configure("Section.TLabel", font=(family, 12, "bold"))
+        style.configure("Title.TLabel", font=(family, 17, "bold"))
+        style.configure("Section.TLabel", font=(family, 11, "bold"))
         style.configure("Muted.TLabel", foreground=muted)
-        style.configure("TButton", background="#ffffff", bordercolor="#c5ceda", padding=(9,5))
-        style.map("TButton", background=[("active","#e5edf8"),("disabled","#e9edf3")],
-                  foreground=[("disabled","#6e7c8e")])
-        style.configure("Nav.TButton", padding=(15, 8))
-        style.configure("ActiveNav.TButton", padding=(15,8), background=accent, foreground="white", bordercolor=accent)
-        style.map("ActiveNav.TButton", background=[("active","#214b89")], foreground=[("active","white")])
-        style.configure("Primary.TButton", background=accent, foreground="white", padding=(14,7))
-        style.map("Primary.TButton", background=[("active","#214b89"),("disabled","#dbe3ee")],
-                  foreground=[("disabled","#59697b")])
-        style.configure("TNotebook", background=bg, borderwidth=0)
-        style.configure("TNotebook.Tab", padding=(10,6))
-        style.configure("TLabelframe", background=bg, bordercolor="#c5ceda")
-        style.configure("TLabelframe.Label", background=bg, foreground=ink, font=(family,11,"bold"))
+        # clam draws bevels with light/dark colors; matching them to the fill makes buttons flat.
+        style.configure("TButton", background="#ffffff", bordercolor="#d3d8e2", lightcolor="#ffffff",
+                        darkcolor="#ffffff", padding=(14, 6))
+        style.map("TButton", background=[("disabled", bg), ("pressed", "#e4e7ef"), ("active", hover)],
+                  lightcolor=[("disabled", bg), ("pressed", "#e4e7ef"), ("active", hover)],
+                  darkcolor=[("disabled", bg), ("pressed", "#e4e7ef"), ("active", hover)],
+                  bordercolor=[("disabled", line)], foreground=[("disabled", "#a3a9b6")])
+        style.configure("Primary.TButton", background=accent, foreground="white", bordercolor=accent,
+                        lightcolor=accent, darkcolor=accent, padding=(18, 7))
+        style.map("Primary.TButton", background=[("disabled", "#c7c9f5"), ("pressed", accent_dark), ("active", accent_dark)],
+                  lightcolor=[("disabled", "#c7c9f5"), ("active", accent_dark)],
+                  darkcolor=[("disabled", "#c7c9f5"), ("active", accent_dark)],
+                  bordercolor=[("disabled", "#c7c9f5"), ("active", accent_dark)],
+                  foreground=[("disabled", "white")])
+        for name, fill, text in (("Nav.TButton", bg, muted), ("ActiveNav.TButton", soft, accent_dark)):
+            style.configure(name, background=fill, foreground=text, bordercolor=fill, lightcolor=fill,
+                            darkcolor=fill, padding=(16, 7), font=(family, 10, "bold" if fill == soft else "normal"))
+            style.map(name, background=[("active", soft)], lightcolor=[("active", soft)],
+                      darkcolor=[("active", soft)], bordercolor=[("active", soft)], foreground=[("active", accent_dark)])
+        # Square emoji toggles for ratings; the active one is tinted with the accent.
+        symbol = "Segoe UI Symbol" if os.name == "nt" else family
+        style.configure("Icon.TButton", padding=(8, 4), width=3, anchor="center", font=(symbol, 15))
+        style.configure("IconActive.TButton", padding=(8, 4), width=3, anchor="center", font=(symbol, 15), background=soft, foreground=accent_dark,
+                        bordercolor=accent, lightcolor=soft, darkcolor=soft)
+        style.map("IconActive.TButton", background=[("active", "#e0e3ff")], lightcolor=[("active", "#e0e3ff")],
+                  darkcolor=[("active", "#e0e3ff")])
+        for name in ("TEntry", "TCombobox"):
+            style.configure(name, fieldbackground="#ffffff", bordercolor=line, lightcolor=line, darkcolor=line,
+                            padding=(8, 6), arrowcolor=muted, background="#ffffff")
+            style.map(name, bordercolor=[("focus", accent)], lightcolor=[("focus", accent)], darkcolor=[("focus", accent)],
+                      fieldbackground=[("readonly", "#ffffff"), ("disabled", bg)])
+        style.configure("TCheckbutton", indicatorbackground="#ffffff", indicatorforeground="#ffffff", indicatormargin=(0, 0, 8, 0))
+        style.map("TCheckbutton", indicatorbackground=[("selected", accent)], background=[("active", bg)])
+        style.configure("TLabelframe", background=bg, bordercolor=line, lightcolor=bg, darkcolor=bg, relief="solid")
+        style.configure("TLabelframe.Label", background=bg, foreground=ink, font=(family, 11, "bold"))
+        style.configure("TSeparator", background=line)
+        style.configure("TPanedwindow", background=bg)
+        style.configure("Vertical.TScrollbar", background=bg, troughcolor=bg, bordercolor=bg,
+                        lightcolor=bg, darkcolor=bg, arrowcolor=muted)
+        window.option_add("*TCombobox*Listbox.font", (family, 10))
         header = ttk.Frame(window, padding=(18, 12))
         header.pack(fill="x")
         ttk.Label(header, text="ParallelLife", style="Title.TLabel").pack(side="left")
@@ -132,7 +205,7 @@ class App:
         body = ttk.Frame(self.content)
         self.pages["home"] = body
         body.grid(row=0, column=0, sticky="nsew")
-        self.preview = tk.Canvas(body, bg="#202020", highlightthickness=0, bd=0, width=1, height=1, cursor="hand2")
+        self.preview = tk.Canvas(body, bg=bg, highlightthickness=0, bd=0, width=1, height=1, cursor="hand2")
         self.preview.pack(fill="both", expand=True)
         self.preview.bind("<Configure>", self.resize_preview)
         self.preview.bind("<Button-1>", lambda _: self.zoom())
@@ -147,15 +220,15 @@ class App:
         ttk.Button(actions, text="Open folder", command=self.open_wallpapers).pack(side="left", padx=4)
         # Ratings toggle: pressing the active one again clears it.
         self.feedback_buttons = {}
-        for label, rating in (("Favorite", "favorite"), ("Dislike", "dislike"), ("Like", "like")):
-            button = ttk.Button(actions, text=label, command=lambda r=rating: self.feedback(r))
-            button.pack(side="right", padx=(4, 0))
+        for rating in ("favorite", "dislike", "like"):
+            button = ttk.Button(actions, **self.rating_look(rating, False),
+                                command=lambda r=rating: self.feedback(r))
+            button.pack(side="right", padx=(6, 0))
             self.feedback_buttons[rating] = button
         # One quiet line, shown only while something is happening or went wrong.
-        footer = ttk.Frame(window, padding=(18, 0, 18, 8))
+        footer = ttk.Frame(window, padding=(18, 0, 18, 0))
         footer.pack(fill="x", side="bottom", before=self.content)
         self.status = ttk.Label(footer, wraplength=760, style="Muted.TLabel")
-        self.status.pack(side="left", anchor="w")
         self.update_link = ttk.Button(footer, text="Update available", command=lambda: self.navigate("updates"))
         self.navigate("home")
         self.refresh()
@@ -206,6 +279,12 @@ class App:
             self.status.configure(text=self.status_message())
         except (OSError, ValueError, KeyError, TypeError):
             self.status.configure(text="Local history or wallpaper could not be read.")
+        # An empty status line takes no space at all.
+        if self.status.cget("text"):
+            if not self.status.winfo_manager():
+                self.status.pack(side="left", anchor="w", pady=(0, 8))
+        elif self.status.winfo_manager():
+            self.status.pack_forget()
         busy = self.process is not None
         self.generate_button.configure(state="normal" if self.can_generate and not busy else "disabled")
         if busy and self.job_id and not self.cancel_pending:
@@ -217,9 +296,15 @@ class App:
         favorite = bool(self.selected and self.selected.get("favorite"))
         for key, button in self.feedback_buttons.items():
             active = (key == "favorite" and favorite) or key == rating
-            label = {"like": "Like", "dislike": "Dislike", "favorite": "Favorite"}[key]
-            button.configure(text=("✓ " + label) if active else label,
+            button.configure(**self.rating_look(key, active),
                              state="normal" if self.can_generate and self.selected and not busy else "disabled")
+
+    def rating_look(self, key, active):
+        """Button options for a rating toggle: colour emoji when available, faded until chosen."""
+        style = "IconActive.TButton" if active else "Icon.TButton"
+        if key in self.emoji:
+            return {"image": self.emoji[key][1 if active else 0], "text": "", "style": style}
+        return {"text": rating_symbol(key, active), "style": style}
 
     def status_message(self) -> str:
         """Only what needs attention: work in progress, or a failure newer than the wallpaper."""
@@ -269,7 +354,7 @@ class App:
         self.preview.delete("all")
         self.photo = None
         if not self.loaded_path:
-            self.preview.create_text(w // 2, h // 2, text="No wallpaper generated yet.", fill="#e8e8e8")
+            self.preview.create_text(w // 2, h // 2, text="No wallpaper generated yet.", fill=self.palette["muted"])
             return
         try:
             # Cover is a display-only center crop; the gallery/full preview
@@ -279,7 +364,7 @@ class App:
                     self.photo = ImageTk.PhotoImage(fitted)
             self.preview.create_image(0, 0, image=self.photo, anchor="nw")
         except (OSError, ValueError):
-            self.preview.create_text(w // 2, h // 2, text="Wallpaper preview unavailable.", fill="#e8e8e8")
+            self.preview.create_text(w // 2, h // 2, text="Wallpaper preview unavailable.", fill=self.palette["muted"])
 
     def navigate(self, name):
         if self.installing_update:
@@ -330,7 +415,7 @@ class App:
         ttk.Button(bar, text="Open in Windows viewer", command=lambda: self.open_image(record)).pack(side="right")
         ttk.Button(bar, text="Open folder", command=self.open_wallpapers).pack(side="right", padx=6)
         ttk.Label(bar, text="Click the image or press Esc to go back", style="Muted.TLabel").pack(side="left", padx=12)
-        canvas = tk.Canvas(panel, bg="#111111", highlightthickness=0, width=1, height=1, cursor="hand2")
+        canvas = tk.Canvas(panel, bg=self.palette["bg"], highlightthickness=0, width=1, height=1, cursor="hand2")
         canvas.pack(fill="both", expand=True)
         canvas.bind("<Button-1>", back)
         self.window.bind("<Escape>", back)
@@ -347,7 +432,7 @@ class App:
                     canvas.photo = ImageTk.PhotoImage(fitted)
                 canvas.create_image(w//2, h//2, image=canvas.photo)
             except (OSError, ValueError):
-                canvas.create_text(w//2, h//2, text="Preview unavailable", fill="white")
+                canvas.create_text(w//2, h//2, text="Preview unavailable", fill=self.palette["muted"])
         canvas.bind("<Configure>", resize)
         self.show_page("preview")
 
@@ -375,7 +460,7 @@ class App:
         records = list(self.records)
         # One card per wallpaper: thumbnail, short title, date. Only the list scrolls.
         selected_index = tk.IntVar(value=0 if records else -1)
-        list_canvas = tk.Canvas(left, bg="#f4f6fa", highlightthickness=0, width=300, height=1)
+        list_canvas = tk.Canvas(left, bg=self.palette["bg"], highlightthickness=0, width=300, height=1)
         scroll = ttk.Scrollbar(left, orient="vertical", command=list_canvas.yview)
         list_canvas.configure(yscrollcommand=scroll.set)
         list_canvas.pack(side="left", fill="both", expand=True)
@@ -411,32 +496,28 @@ class App:
             card = tk.Button(items, text=f"{title}\n{marks}{date}",
                              compound="left", anchor="w", justify="left", wraplength=150,
                              relief="flat", borderwidth=0, padx=8, pady=6,
-                             bg="#ffffff", fg="#172333", activebackground="#e2ecfb",
+                             bg="#ffffff", fg=self.palette["ink"], activebackground=self.palette["soft"], highlightthickness=1, highlightbackground=self.palette["line"],
                              command=lambda i=i: select(i), **({"image": thumb} if thumb else {}))
             card.pack(fill="x", pady=(0, 5))
             card.bind("<MouseWheel>", lambda e: list_canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
             cards.append(card)
-        preview = tk.Canvas(right, bg="#111111", highlightthickness=0, width=1, height=1, cursor="hand2")
+        preview = tk.Canvas(right, bg=self.palette["bg"], highlightthickness=0, width=1, height=1, cursor="hand2")
         preview.pack(fill="both", expand=True)
         caption = ttk.Label(right, wraplength=600, justify="left")
         caption.pack(fill="x", pady=(10, 2))
         caption.bind("<Configure>", lambda e: caption.configure(wraplength=max(1, e.width)))
-        meta_row = ttk.Frame(right)
-        meta_row.pack(fill="x")
-        meta = ttk.Label(meta_row, style="Muted.TLabel")
-        meta.pack(side="left")
-        # The image prompt is optional detail: hidden until asked for, read-only.
-        prompt_box = tk.Text(right, height=6, wrap="word", relief="flat", padx=8, pady=6,
-                             font="TkDefaultFont", bg="#ffffff", fg="#172333", state="disabled", cursor="arrow")
+        meta = ttk.Label(right, style="Muted.TLabel")
+        meta.pack(fill="x")
+        # One action row: what you do with the image on the left, how you rate it on the right.
         bar = ttk.Frame(right)
-        bar.pack(fill="x", pady=(8, 0))
+        bar.pack(fill="x", pady=(10, 0))
         def selected():
             index = selected_index.get()
             return records[index] if 0 <= index < len(records) else None
         def select(index):
             selected_index.set(index)
             for i, card in enumerate(cards):
-                card.configure(bg="#dce9fc" if i == index else "#ffffff")
+                card.configure(bg=self.palette["soft"] if i == index else "#ffffff")
             change()
         def draw(_=None):
             w,h = preview.winfo_width(),preview.winfo_height()
@@ -448,17 +529,12 @@ class App:
                 if not record:
                     raise ValueError()
                 with Image.open(gallery_image(self.root, record)) as image:
-                    # Show the whole image (no cropping), letterboxed on the dark canvas.
+                    # Whole image, centred; the canvas matches the page so there are no bars.
                     fitted = ImageOps.contain(image.convert("RGB"), (w, h), method=Image.Resampling.LANCZOS)
                     preview.photo = ImageTk.PhotoImage(fitted)
                 preview.create_image(w//2, h//2, image=preview.photo)
             except (OSError, ValueError):
-                preview.create_text(w//2,h//2,text="No wallpaper selected",fill="white")
-        def set_prompt(text):
-            prompt_box.configure(state="normal")
-            prompt_box.delete("1.0", "end")
-            prompt_box.insert("1.0", text)
-            prompt_box.configure(state="disabled")
+                preview.create_text(w//2,h//2,text="No wallpaper selected",fill=self.palette["muted"])
         def change(_=None):
             record = selected()
             draw()
@@ -466,21 +542,11 @@ class App:
                 return
             caption.configure(text=record["concept"])
             meta.configure(text=caption_meta(record))
-            prompt = image_prompt(record)
-            set_prompt(prompt)
-            prompt_button.configure(state="normal" if prompt else "disabled")
-            copy_button.configure(state="normal" if prompt else "disabled")
+            copy_button.configure(state="normal" if image_prompt(record) else "disabled")
             for key, button in rate_buttons.items():
                 active = (key == "favorite" and record["favorite"]) or record.get("rating") == key
-                button.configure(text=("✓ " if active else "") + key.capitalize(),
+                button.configure(**self.rating_look(key, active),
                                  state="normal" if self.can_generate and self.process is None else "disabled")
-        def toggle_prompt():
-            if prompt_box.winfo_manager():
-                prompt_box.pack_forget()
-                prompt_button.configure(text="Show prompt")
-            else:
-                prompt_box.pack(fill="x", pady=(8, 0), before=bar)
-                prompt_button.configure(text="Hide prompt")
         def export():
             record = selected()
             if not record:
@@ -505,15 +571,13 @@ class App:
             if record:
                 self.feedback(rating, record)
         ttk.Button(bar, text="Full screen", command=lambda: self.zoom(selected()) if selected() else None).pack(side="left")
-        prompt_button = ttk.Button(bar, text="Show prompt", command=toggle_prompt)
-        prompt_button.pack(side="left", padx=5)
         copy_button = ttk.Button(bar, text="Copy prompt", command=copy_prompt)
-        copy_button.pack(side="left")
-        ttk.Button(bar, text="Save copy", command=export).pack(side="left", padx=5)
+        copy_button.pack(side="left", padx=6)
+        ttk.Button(bar, text="Save copy", command=export).pack(side="left")
         rate_buttons = {}
         for key in ("favorite", "dislike", "like"):
-            button = ttk.Button(meta_row, text=key.capitalize(), command=lambda k=key: rate(k))
-            button.pack(side="right", padx=(4, 0))
+            button = ttk.Button(bar, **self.rating_look(key, False), command=lambda k=key: rate(k))
+            button.pack(side="right", padx=(6, 0))
             rate_buttons[key] = button
         preview.bind("<Configure>", draw)
         preview.bind("<Button-1>", lambda _: self.zoom(selected()) if selected() else None)
@@ -539,30 +603,34 @@ class App:
         self.pages["settings"] = panel
         panel.grid(row=0, column=0, sticky="nsew")
         heading = ttk.Frame(panel)
-        heading.pack(fill="x", pady=(0,12))
+        heading.pack(fill="x", pady=(0,8))
         ttk.Label(heading, text="Settings", style="Title.TLabel").pack(side="left")
         ttk.Button(heading, text="Application updates", command=lambda: self.navigate("updates")).pack(side="right")
-        form = ttk.LabelFrame(panel, text="Codex connection", padding=12)
-        form.pack(fill="x", pady=(0,10))
-        ttk.Label(form, text="Codex runtime (blank = auto-detect)").pack(anchor="w")
+        form = ttk.LabelFrame(panel, text="Codex connection", padding=(12, 8))
+        form.pack(fill="x", pady=(0,8))
+        codex_form = form
+        ttk.Label(form, textvariable=self.auth_text, wraplength=600).pack(anchor="w")
+        # One grid row: the entry stretches to the buttons' height so their edges line up.
         row = ttk.Frame(form)
-        row.pack(fill="x")
-        ttk.Entry(row, textvariable=self.codex).pack(side="left", fill="x", expand=True)
+        row.pack(fill="x", pady=(8, 0))
+        row.columnconfigure(1, weight=1)
+        ttk.Label(row, text="Program").grid(row=0, column=0, sticky="w", padx=(0, 10))
+        ttk.Entry(row, textvariable=self.codex).grid(row=0, column=1, sticky="nsew")
         def choose():
             path = filedialog.askopenfilename(parent=self.window, title="Select installed Codex executable")
             if path:
                 self.codex.set(path)
-        ttk.Button(row, text="Choose", command=choose).pack(side="left")
-        ttk.Button(row, text="Auto", command=lambda: self.codex.set("")).pack(side="left")
-        ttk.Label(form, textvariable=self.auth_text, wraplength=600).pack(anchor="w", pady=6)
-        ttk.Label(form, textvariable=self.test_text, wraplength=600).pack(anchor="w")
+        ttk.Button(row, text="Choose…", command=choose).grid(row=0, column=2, sticky="ns", padx=(8, 0))
+        ttk.Button(row, text="Auto", command=lambda: self.codex.set("")).grid(row=0, column=3, sticky="ns", padx=(8, 0))
         probe_actions = ttk.Frame(form)
-        probe_actions.pack(fill="x")
-        ttk.Button(probe_actions, text="Retry connection", command=self.auto_probe).pack(side="left")
-        ttk.Button(probe_actions, text="Test image generation", command=self.smoke).pack(side="left", padx=6)
+        probe_actions.pack(fill="x", pady=(8, 0))
+        ttk.Button(probe_actions, text="Check connection", command=self.auto_probe).pack(side="left")
+        ttk.Button(probe_actions, text="Test image generation", command=self.smoke).pack(side="left", padx=8)
         ttk.Button(probe_actions, text="Copy diagnostic", command=self.copy_diagnostic).pack(side="left")
-        form = ttk.LabelFrame(panel, text="Reference photos & privacy", padding=12)
-        form.pack(fill="x", pady=(0,10))
+        ttk.Label(probe_actions, textvariable=self.test_text, wraplength=360, style="Muted.TLabel").pack(side="left", padx=10)
+        form = ttk.LabelFrame(panel, text="Reference photos & privacy", padding=(12, 8))
+        form.pack(fill="x", pady=(0,8), before=codex_form)
+        photos_form = form
         consent_text = ttk.Label(form, text="", wraplength=600)
         consent_text.pack(anchor="w")
         def consent_status():
@@ -591,42 +659,44 @@ class App:
         def open_refs():
             try:
                 folder = self.root / "references"
-                if self.enabled:
+                if self.can_generate:
                     directory(folder)
                 open_folder(folder)
             except (OSError, ValueError):
                 self.alert("Reference folder is unavailable.")
         row = ttk.Frame(form)
-        row.pack(fill="x", pady=4)
-        ttk.Button(row, text="References", command=open_refs).pack(side="left")
-        ttk.Button(row, text="Allow / revoke references", command=consent,
-                   state="normal" if self.enabled else "disabled").pack(side="left", padx=4)
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Button(row, text="Open photos folder", command=open_refs).pack(side="left")
+        ttk.Button(row, text="Allow / revoke", command=consent,
+                   state="normal" if self.can_generate else "disabled").pack(side="left", padx=8)
         consent_status()
-        form = ttk.LabelFrame(panel, text="Automatic wallpaper changes", padding=12)
-        form.pack(fill="x", pady=(0,10))
+        # Most used first; the technical Codex section goes last.
+        form = ttk.LabelFrame(panel, text="Automatic wallpaper changes", padding=(12, 8))
+        form.pack(fill="x", pady=(0,8), before=photos_form)
+        intervals = {"Every 6 hours": 6, "Every 12 hours": 12, "Every day": 24, "Every week": 168}
+        aheads = {"None": 0, "1 wallpaper": 1, "2 wallpapers": 2, "3 wallpapers": 3}
         automatic = tk.BooleanVar(value=self.settings["autoEnabled"])
-        interval = tk.StringVar(value=str(self.settings["intervalHours"]))
+        interval = tk.StringVar(value=next((k for k, v in intervals.items() if v == self.settings["intervalHours"]), "Every day"))
         daily = tk.StringVar(value=self.settings["dailyTime"])
-        ahead = tk.StringVar(value=str(self.settings["prefetchCount"]))
-        row = ttk.Frame(form)
-        row.pack(fill="x")
+        ahead = tk.StringVar(value=next((k for k, v in aheads.items() if v == self.settings["prefetchCount"]), "None"))
         state = "normal" if self.can_generate else "disabled"
-        ttk.Checkbutton(row, text="Automatic", variable=automatic, state=state).pack(side="left")
-        ttk.Combobox(row, textvariable=interval, values=("6","12","24","168"), width=6,
-                     state="readonly" if self.can_generate else "disabled").pack(side="left", padx=4)
-        ttk.Label(row, text="hours; local time").pack(side="left")
-        ttk.Entry(row, textvariable=daily, width=8, state=state).pack(side="left", padx=4)
-        row = ttk.Frame(form)
-        row.pack(fill="x", pady=(8,0))
-        ttk.Label(row, text="Prepare in advance").pack(side="left")
-        ttk.Combobox(row, textvariable=ahead, values=("0","1","2","3"), width=4,
-                     state="readonly" if self.can_generate else "disabled").pack(side="left", padx=4)
-        ttk.Label(row, text="wallpapers, so each change is instant", style="Muted.TLabel").pack(side="left")
+        pick = "readonly" if self.can_generate else "disabled"
+        ttk.Checkbutton(form, text="Change the wallpaper automatically", variable=automatic, state=state).pack(anchor="w")
+        # One row of labelled fields; the columns share the width instead of leaving it empty.
+        grid = ttk.Frame(form)
+        grid.pack(fill="x", pady=(10, 0))
+        fields = (("How often", ttk.Combobox(grid, textvariable=interval, values=tuple(intervals), state=pick)),
+                  ("First change at (HH:MM)", ttk.Entry(grid, textvariable=daily, state=state)),
+                  ("Prepare in advance", ttk.Combobox(grid, textvariable=ahead, values=tuple(aheads), state=pick)))
+        for column, (label, control) in enumerate(fields):
+            grid.columnconfigure(column, weight=1, uniform="field")
+            ttk.Label(grid, text=label, style="Muted.TLabel").grid(row=0, column=column, sticky="w", padx=(0, 12))
+            control.grid(row=1, column=column, sticky="nsew", padx=(0, 12), pady=(3, 0))
         def save():
             try:
                 values = {**self.settings, "codexPath":self.codex.get(), "autoEnabled":automatic.get(),
-                          "intervalHours":int(interval.get()), "dailyTime":daily.get(),
-                          "prefetchCount":int(ahead.get())}
+                          "intervalHours":intervals[interval.get()], "dailyTime":daily.get(),
+                          "prefetchCount":aheads[ahead.get()]}
                 if not self.enabled:
                     self.save_legacy_schedule(values)
                     self.show_page("home")
@@ -651,7 +721,7 @@ class App:
                 self.show_page("home")
             except Exception:
                 self.alert("Could not save schedule or settings. Review consent and native scheduler availability.")
-        ttk.Button(form, text="Save settings", command=save, state=state).pack(anchor="w", pady=8)
+        ttk.Button(grid, text="Save", command=save, state=state, style="Primary.TButton").grid(row=1, column=3, sticky="nsew", pady=(3, 0))
         if not self.can_generate:
             ttk.Label(form, text="Preview mode: legacy data is read-only.").pack(anchor="w")
         self.show_page("settings")
