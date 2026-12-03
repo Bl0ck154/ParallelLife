@@ -92,7 +92,7 @@ def main():
                     window.update_idletasks()
                     page = app.pages[name]
                     assert page.winfo_height() > 0 and page.winfo_width() > 0
-                    assert app.status.winfo_ismapped()
+                    assert app.status.winfo_exists()  # shown only when something needs attention
                     assert all(not other.winfo_ismapped() for key,other in app.pages.items() if key != name)
                 app.settings_window()
                 app.codex.set("alternate")

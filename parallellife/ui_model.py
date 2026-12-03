@@ -54,6 +54,24 @@ def diagnostic_summary(report: dict, synthetic: bool = False) -> str:
     return str(report.get("message") or report.get("code") or "Codex diagnostic failed.")[:400]
 
 
+def image_prompt(record: dict) -> str:
+    """The scene prompt sent to the image tool, without the app's own instructions."""
+    meta = record.get("generation")
+    value = meta.get("reportedImagePrompt") if isinstance(meta, dict) else None
+    return value.strip() if isinstance(value, str) and value.strip() else ""
+
+
+def caption_meta(record: dict) -> str:
+    from datetime import datetime
+    stamp = datetime.fromisoformat(record["createdUtc"].replace("Z", "+00:00")).astimezone().strftime("%d %b %Y, %H:%M")
+    parts = [stamp, f'{record["width"]} × {record["height"]}']
+    if record.get("favorite"):
+        parts.append("★ Favorite")
+    if record.get("rating") in ("like", "dislike"):
+        parts.append({"like": "Liked", "dislike": "Disliked"}[record["rating"]])
+    return "   ·   ".join(parts)
+
+
 def gallery_sections(record: dict) -> dict[str, str]:
     from datetime import datetime
     stamp = datetime.fromisoformat(record["createdUtc"]).astimezone().strftime("%d %b %Y, %H:%M")

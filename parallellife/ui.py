@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import platform
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -24,13 +25,14 @@ from .activation import active
 from .doctor import diagnose, synthetic_image
 from .state import consent_matches, fingerprint, plain, read_settings
 from .worker import atomic_json, directory, history_at
-from .ui_model import references, gallery_image, record_details, diagnostic_summary, gallery_sections
+from .ui_model import references, gallery_image, diagnostic_summary, image_prompt, caption_meta
 from .schedule import configure, current_plan
 
 
 def open_folder(path: Path) -> None:
+    """Open a managed folder or image with the system's default app."""
     plain(path)
-    if not path.is_dir():
+    if not (path.is_dir() or (path.is_file() and path.suffix.lower() in (".jpg", ".png"))):
         raise ValueError("Folder is unavailable.")
     system = platform.system()
     if system == "Windows":
@@ -139,28 +141,22 @@ class App:
         self.concept.bind("<Configure>", lambda e: self.concept.configure(wraplength=max(1,e.width)))
         actions = ttk.Frame(body)
         actions.pack(fill="x", pady=4)
-        self.generate_button = ttk.Button(actions, text="Generate", command=self.start_generation, style="Primary.TButton")
+        self.generate_button = ttk.Button(actions, text="Next wallpaper", command=self.start_generation, style="Primary.TButton")
         self.generate_button.pack(side="left", padx=(0, 4))
-        ttk.Button(actions, text="Preview", command=self.zoom).pack(side="left", padx=4)
-        self.cancel_button = ttk.Button(actions, text="Cancel", command=self.cancel, state="disabled")
-        self.cancel_button.pack(side="left", padx=4)
-        feedback = ttk.Frame(body)
-        feedback.pack(fill="x", pady=4)
-        self.feedback_buttons = []
-        for label, rating in (("Like", "like"), ("Dislike", "dislike"), ("Clear rating", "clear"), ("Favorite", "favorite")):
-            button = ttk.Button(feedback, text=label, command=lambda r=rating: self.feedback(r))
-            button.pack(side="left", padx=(0, 4))
-            self.feedback_buttons.append(button)
-        footer = ttk.Frame(window, padding=(18, 8))
+        self.cancel_button = ttk.Button(actions, text="Cancel", command=self.cancel)
+        ttk.Button(actions, text="Open folder", command=self.open_wallpapers).pack(side="left", padx=4)
+        # Ratings toggle: pressing the active one again clears it.
+        self.feedback_buttons = {}
+        for label, rating in (("Favorite", "favorite"), ("Dislike", "dislike"), ("Like", "like")):
+            button = ttk.Button(actions, text=label, command=lambda r=rating: self.feedback(r))
+            button.pack(side="right", padx=(4, 0))
+            self.feedback_buttons[rating] = button
+        # One quiet line, shown only while something is happening or went wrong.
+        footer = ttk.Frame(window, padding=(18, 0, 18, 8))
         footer.pack(fill="x", side="bottom", before=self.content)
-        ttk.Label(footer, textvariable=self.auth_text, style="Muted.TLabel", wraplength=760).pack(anchor="w")
-        self.status = ttk.Label(footer, wraplength=760)
-        self.status.pack(anchor="w")
-        update_row = ttk.Frame(footer)
-        update_row.pack(fill="x")
-        ttk.Label(update_row, textvariable=self.update_summary, style="Muted.TLabel").pack(side="left", fill="x", expand=True)
-        self.update_link = ttk.Button(update_row, text="Updates", command=lambda: self.navigate("updates"))
-        self.update_link.pack(side="right")
+        self.status = ttk.Label(footer, wraplength=760, style="Muted.TLabel")
+        self.status.pack(side="left", anchor="w")
+        self.update_link = ttk.Button(footer, text="Update available", command=lambda: self.navigate("updates"))
         self.navigate("home")
         self.refresh()
         self.poll_after = self.window.after(750, self.poll)
@@ -207,22 +203,60 @@ class App:
             if path != self.loaded_path:
                 self.loaded_path = path
                 self.resize_preview()
-            status_path = self.root / "status.json"
-            if self.can_generate and status_path.exists():
-                plain(status_path)
-                value = json.loads(status_path.read_text(encoding="utf-8-sig"))
-                self.status.configure(text=str(value.get("message", "Ready."))[:400])
-            elif not self.can_generate:
-                self.status.configure(text="Python preview: gallery and Codex diagnostics are available. Personal generation and scheduling require native acceptance.")
-            else:
-                self.status.configure(text="Ready.")
+            self.status.configure(text=self.status_message())
         except (OSError, ValueError, KeyError, TypeError):
             self.status.configure(text="Local history or wallpaper could not be read.")
         busy = self.process is not None
         self.generate_button.configure(state="normal" if self.can_generate and not busy else "disabled")
-        self.cancel_button.configure(state="normal" if self.can_generate and busy and self.job_id and not self.cancel_pending else "disabled")
-        for button in self.feedback_buttons:
-            button.configure(state="normal" if self.can_generate and self.selected and not busy else "disabled")
+        if busy and self.job_id and not self.cancel_pending:
+            if not self.cancel_button.winfo_manager():
+                self.cancel_button.pack(side="left", padx=4, after=self.generate_button)
+        elif self.cancel_button.winfo_manager():
+            self.cancel_button.pack_forget()
+        rating = self.selected.get("rating") if self.selected else None
+        favorite = bool(self.selected and self.selected.get("favorite"))
+        for key, button in self.feedback_buttons.items():
+            active = (key == "favorite" and favorite) or key == rating
+            label = {"like": "Like", "dislike": "Dislike", "favorite": "Favorite"}[key]
+            button.configure(text=("✓ " + label) if active else label,
+                             state="normal" if self.can_generate and self.selected and not busy else "disabled")
+
+    def status_message(self) -> str:
+        """Only what needs attention: work in progress, or a failure newer than the wallpaper."""
+        if not self.can_generate:
+            return "Preview mode: generation is not available on this system."
+        path = self.root / "status.json"
+        if not path.exists():
+            return ""
+        plain(path)
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
+        state, message = value.get("state"), str(value.get("message", ""))[:300]
+        if state == "running" or self.process is not None:
+            return message
+        if state in ("failed", "cancelled"):
+            from datetime import datetime
+            latest = self.records[0]["createdUtc"] if self.records else None
+            updated = value.get("updatedUtc")
+            if not latest or not updated or datetime.fromisoformat(updated.replace("Z", "+00:00")) > datetime.fromisoformat(latest.replace("Z", "+00:00")):
+                return message
+        return ""
+
+    def open_wallpapers(self):
+        try:
+            folder = self.root / "wallpapers"
+            plain(folder)
+            open_folder(folder)
+        except (OSError, ValueError):
+            self.alert("The wallpaper folder is unavailable.")
+
+    def open_image(self, record=None):
+        record = record or self.selected
+        if not record:
+            return
+        try:
+            open_folder(gallery_image(self.root, record))
+        except (OSError, ValueError):
+            self.alert("Wallpaper image is unavailable.")
 
     def resize_preview(self, _=None):
         w, h = self.preview.winfo_width(), self.preview.winfo_height()
@@ -289,12 +323,17 @@ class App:
         panel = ttk.Frame(self.content)
         self.pages["preview"] = panel
         panel.grid(row=0, column=0, sticky="nsew")
+        back = lambda *_: self.show_page(previous) if self.current_page == "preview" else None
         bar = ttk.Frame(panel)
-        bar.pack(fill="x", pady=(0, 10))
-        ttk.Button(bar, text="Back", command=lambda: self.show_page(previous)).pack(side="left")
-        ttk.Label(bar, text="Full wallpaper", style="Section.TLabel").pack(side="left", padx=12)
-        canvas = tk.Canvas(panel, bg="#202020", highlightthickness=0, width=1, height=1)
+        bar.pack(fill="x", pady=(0, 8))
+        ttk.Button(bar, text="← Back", command=back).pack(side="left")
+        ttk.Button(bar, text="Open in Windows viewer", command=lambda: self.open_image(record)).pack(side="right")
+        ttk.Button(bar, text="Open folder", command=self.open_wallpapers).pack(side="right", padx=6)
+        ttk.Label(bar, text="Click the image or press Esc to go back", style="Muted.TLabel").pack(side="left", padx=12)
+        canvas = tk.Canvas(panel, bg="#111111", highlightthickness=0, width=1, height=1, cursor="hand2")
         canvas.pack(fill="both", expand=True)
+        canvas.bind("<Button-1>", back)
+        self.window.bind("<Escape>", back)
         def resize(_=None):
             w, h = canvas.winfo_width(), canvas.winfo_height()
             if min(w, h) <= 1:
@@ -322,8 +361,11 @@ class App:
         panel = ttk.Frame(self.content)
         self.pages["gallery"] = panel
         panel.grid(row=0, column=0, sticky="nsew")
-        ttk.Label(panel, text="Your wallpapers", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(panel, text=f"{len(self.records)} saved images", style="Muted.TLabel").pack(anchor="w", pady=(0, 12))
+        heading = ttk.Frame(panel)
+        heading.pack(fill="x", pady=(0, 10))
+        ttk.Label(heading, text="Your wallpapers", style="Title.TLabel").pack(side="left")
+        ttk.Label(heading, text=f"{len(self.records)} images", style="Muted.TLabel").pack(side="left", padx=10, pady=(6, 0))
+        ttk.Button(heading, text="Open folder", command=self.open_wallpapers).pack(side="right")
         split = ttk.Panedwindow(panel, orient="horizontal")
         split.pack(fill="both", expand=True)
         left = ttk.Frame(split, padding=(0,0,10,0))
@@ -331,10 +373,9 @@ class App:
         split.add(left, weight=1)
         split.add(right, weight=3)
         records = list(self.records)
-        # One card per wallpaper: thumbnail, short title, date, feedback.
-        # Only the list itself scrolls, and only when its content overflows.
+        # One card per wallpaper: thumbnail, short title, date. Only the list scrolls.
         selected_index = tk.IntVar(value=0 if records else -1)
-        list_canvas = tk.Canvas(left, bg="#f4f6fa", highlightthickness=0, width=245, height=1)
+        list_canvas = tk.Canvas(left, bg="#f4f6fa", highlightthickness=0, width=300, height=1)
         scroll = ttk.Scrollbar(left, orient="vertical", command=list_canvas.yview)
         list_canvas.configure(yscrollcommand=scroll.set)
         list_canvas.pack(side="left", fill="both", expand=True)
@@ -352,59 +393,43 @@ class App:
                 scroll.pack_forget()
         list_canvas.bind("<Configure>",list_layout)
         items.bind("<Configure>",list_layout)
+        list_canvas.bind("<MouseWheel>", lambda e: list_canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
         panel.thumbnails = []
         cards = []
         for i, record in enumerate(records):
             thumb = None
             try:
                 with Image.open(gallery_image(self.root, record)) as image:
-                    thumb = ImageTk.PhotoImage(ImageOps.fit(image.convert("RGB"), (88,50)))
+                    thumb = ImageTk.PhotoImage(ImageOps.fit(image.convert("RGB"), (96, 54), method=Image.Resampling.LANCZOS))
                 panel.thumbnails.append(thumb)
             except (OSError, ValueError):
                 pass
-            date = record["createdUtc"][:10]
-            marker = ("★ " if record["favorite"] else "") + ({"like":"Liked · ","dislike":"Disliked · "}.get(record["rating"], ""))
-            title = record["concept"][:20].rstrip() + ("…" if len(record["concept"]) > 20 else "")
-            card = tk.Button(items, text=f"{title}\n{marker}{date}", compound="left", anchor="w",
-                             justify="left", relief="flat", borderwidth=0, padx=8,pady=8,
+            concept = record["concept"]
+            title = concept[:34].rstrip() + ("…" if len(concept) > 34 else "")
+            marks = ("★ " if record["favorite"] else "") + {"like": "♥ ", "dislike": "✗ "}.get(record["rating"], "")
+            date = caption_meta(record).split("   ·   ")[0].split(",")[0]
+            card = tk.Button(items, text=f"{title}\n{marks}{date}",
+                             compound="left", anchor="w", justify="left", wraplength=150,
+                             relief="flat", borderwidth=0, padx=8, pady=6,
                              bg="#ffffff", fg="#172333", activebackground="#e2ecfb",
-                             command=lambda i=i: select(i),
-                             **({"image":thumb} if thumb else {}))
-            card.pack(fill="x",pady=(0,5))
+                             command=lambda i=i: select(i), **({"image": thumb} if thumb else {}))
+            card.pack(fill="x", pady=(0, 5))
+            card.bind("<MouseWheel>", lambda e: list_canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
             cards.append(card)
-        preview = tk.Canvas(right, bg="#202020", highlightthickness=0, width=1, height=1)
+        preview = tk.Canvas(right, bg="#111111", highlightthickness=0, width=1, height=1, cursor="hand2")
         preview.pack(fill="both", expand=True)
-        details = ttk.Notebook(right)
-        details.pack(fill="x", pady=(10, 6))
-        overview = ttk.Frame(details, padding=10)
-        technical = ttk.Frame(details, padding=10)
-        prompts = ttk.Frame(details, padding=8)
-        details.add(overview, text="Overview")
-        details.add(technical, text="Generation")
-        details.add(prompts, text="Prompts")
-        def text_area(parent):
-            box = tk.Text(parent, height=5, wrap="word", relief="flat", padx=6, pady=4,
-                          font="TkDefaultFont", state="disabled")
-            scrollbar = ttk.Scrollbar(parent, orient="vertical", command=box.yview)
-            box.configure(yscrollcommand=scrollbar.set)
-            scrollbar.pack(side="right", fill="y")
-            box.pack(fill="both", expand=True)
-            return box
-        concept = text_area(overview)
-        prompt_text = text_area(prompts)
-        technical.columnconfigure(1, weight=1)
-        tech_fields = {}
-        for index, key in enumerate(("Creative direction", "Subject prominence", "Generation time (seconds)",
-                                    "Reference photos", "Display", "File", "Director revision")):
-            ttk.Label(technical, text=key, style="Muted.TLabel").grid(row=index,column=0,sticky="w",padx=(0,12))
-            value = ttk.Label(technical, text="—", wraplength=320)
-            value.grid(row=index,column=1,sticky="w")
-            tech_fields[key] = value
-        def put(widget, value):
-            widget.configure(state="normal")
-            widget.delete("1.0", "end")
-            widget.insert("1.0", value)
-            widget.configure(state="disabled")
+        caption = ttk.Label(right, wraplength=600, justify="left")
+        caption.pack(fill="x", pady=(10, 2))
+        caption.bind("<Configure>", lambda e: caption.configure(wraplength=max(1, e.width)))
+        meta_row = ttk.Frame(right)
+        meta_row.pack(fill="x")
+        meta = ttk.Label(meta_row, style="Muted.TLabel")
+        meta.pack(side="left")
+        # The image prompt is optional detail: hidden until asked for, read-only.
+        prompt_box = tk.Text(right, height=6, wrap="word", relief="flat", padx=8, pady=6,
+                             font="TkDefaultFont", bg="#ffffff", fg="#172333", state="disabled", cursor="arrow")
+        bar = ttk.Frame(right)
+        bar.pack(fill="x", pady=(8, 0))
         def selected():
             index = selected_index.get()
             return records[index] if 0 <= index < len(records) else None
@@ -423,21 +448,39 @@ class App:
                 if not record:
                     raise ValueError()
                 with Image.open(gallery_image(self.root, record)) as image:
-                    preview.photo = ImageTk.PhotoImage(ImageOps.fit(image.convert("RGB"),(w,h)))
-                preview.create_image(0,0,image=preview.photo,anchor="nw")
+                    # Show the whole image (no cropping), letterboxed on the dark canvas.
+                    fitted = ImageOps.contain(image.convert("RGB"), (w, h), method=Image.Resampling.LANCZOS)
+                    preview.photo = ImageTk.PhotoImage(fitted)
+                preview.create_image(w//2, h//2, image=preview.photo)
             except (OSError, ValueError):
                 preview.create_text(w//2,h//2,text="No wallpaper selected",fill="white")
+        def set_prompt(text):
+            prompt_box.configure(state="normal")
+            prompt_box.delete("1.0", "end")
+            prompt_box.insert("1.0", text)
+            prompt_box.configure(state="disabled")
         def change(_=None):
             record = selected()
             draw()
             if not record:
                 return
-            fields = gallery_sections(record)
-            put(concept, fields["overview"])
-            values = dict(line.split(": ",1) for line in fields["generation"].splitlines() if ": " in line)
-            for key, widget in tech_fields.items():
-                widget.configure(text=values.get(key,"—"))
-            put(prompt_text, fields["prompts"])
+            caption.configure(text=record["concept"])
+            meta.configure(text=caption_meta(record))
+            prompt = image_prompt(record)
+            set_prompt(prompt)
+            prompt_button.configure(state="normal" if prompt else "disabled")
+            copy_button.configure(state="normal" if prompt else "disabled")
+            for key, button in rate_buttons.items():
+                active = (key == "favorite" and record["favorite"]) or record.get("rating") == key
+                button.configure(text=("✓ " if active else "") + key.capitalize(),
+                                 state="normal" if self.can_generate and self.process is None else "disabled")
+        def toggle_prompt():
+            if prompt_box.winfo_manager():
+                prompt_box.pack_forget()
+                prompt_button.configure(text="Show prompt")
+            else:
+                prompt_box.pack(fill="x", pady=(8, 0), before=bar)
+                prompt_button.configure(text="Hide prompt")
         def export():
             record = selected()
             if not record:
@@ -452,26 +495,36 @@ class App:
                     shutil.copyfile(path, target)
             except (OSError, ValueError):
                 self.alert("Could not save the image copy.")
-        def copy():
+        def copy_prompt():
+            record = selected()
+            if record and image_prompt(record):
+                self.window.clipboard_clear()
+                self.window.clipboard_append(image_prompt(record))
+        def rate(rating):
             record = selected()
             if record:
-                self.window.clipboard_clear()
-                self.window.clipboard_append(record_details(record))
-        bar = ttk.Frame(right)
-        bar.pack(fill="x")
-        ttk.Button(bar, text="Full preview", command=lambda: self.zoom(selected()) if selected() else None).pack(side="left")
+                self.feedback(rating, record)
+        ttk.Button(bar, text="Full screen", command=lambda: self.zoom(selected()) if selected() else None).pack(side="left")
+        prompt_button = ttk.Button(bar, text="Show prompt", command=toggle_prompt)
+        prompt_button.pack(side="left", padx=5)
+        copy_button = ttk.Button(bar, text="Copy prompt", command=copy_prompt)
+        copy_button.pack(side="left")
         ttk.Button(bar, text="Save copy", command=export).pack(side="left", padx=5)
-        ttk.Button(bar, text="Copy details", command=copy).pack(side="left")
+        rate_buttons = {}
+        for key in ("favorite", "dislike", "like"):
+            button = ttk.Button(meta_row, text=key.capitalize(), command=lambda k=key: rate(k))
+            button.pack(side="right", padx=(4, 0))
+            rate_buttons[key] = button
         preview.bind("<Configure>", draw)
         preview.bind("<Button-1>", lambda _: self.zoom(selected()) if selected() else None)
         if records:
             select(0)
         else:
-            put(concept, "No wallpapers yet.")
+            caption.configure(text="No wallpapers yet.")
         self.show_page("gallery")
 
     def save_settings(self, values):
-        if not self.enabled:
+        if not self.can_generate:
             raise ValueError("Python activation is pending.")
         directory(self.root)
         atomic_json(self.root / "settings.json", values)
@@ -554,18 +607,30 @@ class App:
         automatic = tk.BooleanVar(value=self.settings["autoEnabled"])
         interval = tk.StringVar(value=str(self.settings["intervalHours"]))
         daily = tk.StringVar(value=self.settings["dailyTime"])
+        ahead = tk.StringVar(value=str(self.settings["prefetchCount"]))
         row = ttk.Frame(form)
         row.pack(fill="x")
-        state = "normal" if self.enabled else "disabled"
+        state = "normal" if self.can_generate else "disabled"
         ttk.Checkbutton(row, text="Automatic", variable=automatic, state=state).pack(side="left")
         ttk.Combobox(row, textvariable=interval, values=("6","12","24","168"), width=6,
-                     state="readonly" if self.enabled else "disabled").pack(side="left", padx=4)
+                     state="readonly" if self.can_generate else "disabled").pack(side="left", padx=4)
         ttk.Label(row, text="hours; local time").pack(side="left")
         ttk.Entry(row, textvariable=daily, width=8, state=state).pack(side="left", padx=4)
+        row = ttk.Frame(form)
+        row.pack(fill="x", pady=(8,0))
+        ttk.Label(row, text="Prepare in advance").pack(side="left")
+        ttk.Combobox(row, textvariable=ahead, values=("0","1","2","3"), width=4,
+                     state="readonly" if self.can_generate else "disabled").pack(side="left", padx=4)
+        ttk.Label(row, text="wallpapers, so each change is instant", style="Muted.TLabel").pack(side="left")
         def save():
             try:
                 values = {**self.settings, "codexPath":self.codex.get(), "autoEnabled":automatic.get(),
-                          "intervalHours":int(interval.get()), "dailyTime":daily.get()}
+                          "intervalHours":int(interval.get()), "dailyTime":daily.get(),
+                          "prefetchCount":int(ahead.get())}
+                if not self.enabled:
+                    self.save_legacy_schedule(values)
+                    self.show_page("home")
+                    return
                 plan = current_plan(self.root, values, self.checkout)
                 if values["autoEnabled"] and not consent_matches(values, references(self.root)):
                     raise ValueError("Consent required.")
@@ -587,9 +652,33 @@ class App:
             except Exception:
                 self.alert("Could not save schedule or settings. Review consent and native scheduler availability.")
         ttk.Button(form, text="Save settings", command=save, state=state).pack(anchor="w", pady=8)
-        if not self.enabled:
+        if not self.can_generate:
             ttk.Label(form, text="Preview mode: legacy data is read-only.").pack(anchor="w")
         self.show_page("settings")
+
+    def save_legacy_schedule(self, values):
+        """Windows: persist settings, then register the PowerShell worker's task."""
+        if values["autoEnabled"] and not consent_matches(values, references(self.root)):
+            raise ValueError("Consent required.")
+        if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", values["dailyTime"]):
+            raise ValueError("Invalid time.")
+        old = dict(self.settings)
+        script = self.checkout / "ConfigureSchedule.ps1"
+        powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        def apply(settings):
+            self.save_settings(settings)
+            subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned",
+                            "-File", str(script), "-DataRoot", str(self.root)],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=60, check=True, **hidden_process_options())
+        try:
+            apply(values)
+        except Exception:
+            try:
+                apply(old)
+            except Exception:
+                self.save_settings({**old, "autoEnabled": False})
+            raise
 
     def updates_page(self):
         if "updates" not in self.pages:
@@ -694,6 +783,13 @@ class App:
                                  "dependencies": "Update requires dependencies",
                                  "installed": "Update installed",
                                  "unavailable": "Update check or installation unavailable"}.get(result.state, result.state))
+        # The home screen mentions updates only when there is something to install.
+        if result.state in ("available", "dependencies"):
+            self.update_link.configure(text=self.update_summary.get())
+            if not self.update_link.winfo_manager():
+                self.update_link.pack(side="right")
+        elif self.update_link.winfo_manager():
+            self.update_link.pack_forget()
         if action == "check" and result.automatic is not None:
             self.auto_update.set(result.automatic)
         self.update_controls()
@@ -794,13 +890,16 @@ class App:
             self.job_id = None
             self.alert("Allow the current reference photos before generating.")
 
-    def feedback(self, rating):
-        if not self.selected:
+    def feedback(self, rating, record=None):
+        record = record or self.selected
+        if not record:
             return
-        if rating == "favorite" and self.selected["favorite"]:
+        if rating == "favorite" and record["favorite"]:
             rating = "unfavorite"
+        elif rating in ("like", "dislike") and record.get("rating") == rating:
+            rating = "clear"
         try:
-            self.start_worker("feedback", "--feedback-id", self.selected["id"], "--rating", rating)
+            self.start_worker("feedback", "--feedback-id", record["id"], "--rating", rating)
         except OSError:
             self.alert("Could not launch the feedback worker.")
 

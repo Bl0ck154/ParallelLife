@@ -106,12 +106,12 @@ function Set-ParallelWallpaper {
     Assert ((Run-Worker @('-JobId',$id)) -eq 0) 'generation succeeds with matching consent'
     $h = @(Read-TestHistory)
     Assert ($h.Count -eq 1 -and $h[0].id -eq $id) 'success creates exactly one history record'
-    Assert ($h[0].width -eq 80 -and $h[0].height -eq 45) 'crop preserves aspect ratio without upscaling'
+    Assert ($h[0].width -eq 160 -and $h[0].height -eq 90) 'crop keeps aspect ratio and resamples to the screen size'
     Assert ($h[0].generation.reportedImagePrompt -eq 'A synthetic image prompt' -and $h[0].generation.directorPrompt -match 'Local calendar date:' -and $h[0].generation.directorVersion.Length -eq 64 -and $h[0].generation.referenceCount -eq 1 -and $h[0].generation.generationSeconds -ge 0) 'generation metadata persisted'
     $archive = Join-Path $data 'wallpapers'
     $file = Join-Path $archive $h[0].imageFile
     $bmp = [Drawing.Image]::FromFile($file)
-    try { Assert ($bmp.Width -eq 80 -and $bmp.Height -eq 45) 'archived image actually has recorded dimensions' }
+    try { Assert ($bmp.Width -eq 160 -and $bmp.Height -eq 90) 'archived image actually has recorded dimensions' }
     finally { $bmp.Dispose() }
     Assert ((Read-Status).state -eq 'succeeded') 'successful status'
     Assert (-not (Test-Path -LiteralPath (Join-Path (Join-Path $data 'jobs') $id))) 'job staging removed'

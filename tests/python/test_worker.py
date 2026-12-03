@@ -53,7 +53,7 @@ class WorkerTest(unittest.TestCase):
     def test_success_and_legacy_history_metadata(self):
         self.assertEqual(self.invoke(), 0)
         record = history_at(self.root)[0]
-        self.assertEqual((record["width"], record["height"]), (80, 45))
+        self.assertEqual((record["width"], record["height"]), (160, 90))  # resampled to the 160x90 screen
         self.assertEqual(record["id"], self.job)
         self.assertEqual(record["generation"]["reportedImagePrompt"], "Synthetic prompt")
         self.assertIn("creativeRotation", record)

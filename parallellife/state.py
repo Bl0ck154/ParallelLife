@@ -10,6 +10,7 @@ DEFAULTS = {
     "schemaVersion": 1, "codexPath": "", "referenceConsent": False,
     "consentFingerprint": "", "autoEnabled": False, "intervalHours": 24,
     "dailyTime": "09:00", "maxHistory": 100, "creativeFreedom": True,
+    "prefetchCount": 0,
 }
 
 
@@ -37,7 +38,8 @@ def read_settings(root: Path) -> dict:
             or any(not isinstance(values[k], str) for k in ("codexPath", "consentFingerprint", "dailyTime"))
             or type(values["intervalHours"]) is not int or values["intervalHours"] not in (6, 12, 24, 168)
             or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", values["dailyTime"])
-            or type(values["maxHistory"]) is not int or not 1 <= values["maxHistory"] <= 100):
+            or type(values["maxHistory"]) is not int or not 1 <= values["maxHistory"] <= 100
+            or type(values["prefetchCount"]) is not int or not 0 <= values["prefetchCount"] <= 3):
         raise ValueError("Invalid settings values.")
     return values
 

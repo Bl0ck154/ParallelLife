@@ -22,6 +22,7 @@ function New-PLSettings {
         schemaVersion = 1; codexPath = ''; referenceConsent = $false
         consentFingerprint = ''; autoEnabled = $false; intervalHours = 24
         dailyTime = '09:00'; maxHistory = 100; creativeFreedom = $true
+        prefetchCount = 0
     }
 }
 function Read-PLJson([string]$Path) {
@@ -32,6 +33,8 @@ function Get-PLSettings([string]$Root) {
     if (-not (Test-Path -LiteralPath $path)) { return New-PLSettings }
     $s = Read-PLJson $path
     if ($null -eq $s -or $s -isnot [pscustomobject]) { throw 'Invalid settings.json.' }
+    # Added later; older settings files simply have no queue.
+    if (-not $s.PSObject.Properties['prefetchCount']) { $s | Add-Member -NotePropertyName prefetchCount -NotePropertyValue 0 }
     foreach ($p in (New-PLSettings).PSObject.Properties.Name) {
         if (-not $s.PSObject.Properties[$p]) { throw "Missing setting: $p" }
     }
@@ -40,7 +43,8 @@ function Get-PLSettings([string]$Root) {
         $s.codexPath -isnot [string] -or $s.consentFingerprint -isnot [string] -or
         ($s.intervalHours -isnot [int] -and $s.intervalHours -isnot [long]) -or $s.intervalHours -notin @(6,12,24,168) -or $s.dailyTime -isnot [string] -or
         $s.dailyTime -notmatch '^(?:[01][0-9]|2[0-3]):[0-5][0-9]$' -or
-        ($s.maxHistory -isnot [int] -and $s.maxHistory -isnot [long]) -or $s.maxHistory -lt 1 -or $s.maxHistory -gt 100) {
+        ($s.maxHistory -isnot [int] -and $s.maxHistory -isnot [long]) -or $s.maxHistory -lt 1 -or $s.maxHistory -gt 100 -or
+        ($s.prefetchCount -isnot [int] -and $s.prefetchCount -isnot [long]) -or $s.prefetchCount -lt 0 -or $s.prefetchCount -gt 3) {
         throw 'Invalid settings.json values.'
     }
     return $s
