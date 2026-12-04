@@ -167,6 +167,15 @@ try {
     Assert-True ($task.Principal.UserId -eq $script:Sid -and $task.Principal.LogonType -eq 'Interactive' -and $task.Principal.RunLevel -eq 'Limited') 'interactive token without elevation'
     Assert-True ($task.Settings.StartWhenAvailable -and $task.Settings.MultipleInstances -eq 'IgnoreNew' -and -not $task.Settings.WakeToRun -and $task.Settings.Battery) 'missed run, no duplicates, no wake, battery allowed'
 
+    # With RunHidden.vbs installed next to the worker, the task starts windowless through wscript.
+    $runner = Join-Path $root 'RunHidden.vbs'
+    [IO.File]::WriteAllText($runner, "' fixture")
+    Set-ParallelSchedule @params
+    $task = $script:LastTask
+    Assert-True ($task.Action.Execute -eq (Join-Path $env:SystemRoot 'System32\wscript.exe')) 'hourly runs start through wscript, no console flash'
+    Assert-True ($task.Action.Argument -ceq ('//B //Nologo "' + $runner + '" "' + $worker + '" -Mode Scheduled -DataRoot "' + $data + '"')) 'hidden runner receives worker and data paths'
+    [IO.File]::Delete($runner)
+
     foreach ($interval in @(6, 12, 168)) {
         $params.IntervalHours = $interval
         Set-ParallelSchedule @params
@@ -179,13 +188,13 @@ try {
     Assert-True ($script:Removed -eq 1 -and $script:FakeTasks.Count -eq 2) 'disable idempotently preserves unrelated and nested tasks'
     $params.Enabled = $true
     Set-ParallelSchedule @params
-    Assert-True ($script:Registered -eq 5) 're-enable after removal'
+    Assert-True ($script:Registered -eq 6) 're-enable after removal'
 
     $script:FakeTasks = @($other, [pscustomobject]@{ TaskName = 'ParallelLife'; TaskPath = '\'; Principal = [pscustomobject]@{ UserId = 'S-1-5-21-1-2-3-1002' } })
     Assert-Throws { Set-ParallelSchedule @params } 'another Windows user'
     $params.Enabled = $false
     Assert-Throws { Set-ParallelSchedule @params } 'another Windows user'
-    Assert-True ($script:Registered -eq 5 -and $script:Removed -eq 1) 'foreign task not changed'
+    Assert-True ($script:Registered -eq 6 -and $script:Removed -eq 1) 'foreign task not changed'
 
     Write-Output "C mock tests PASS ($script:Assertions assertions). No desktop/task changes."
 } finally {
