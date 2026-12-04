@@ -91,10 +91,22 @@ function Set-ParallelSchedule {
         return
     }
 
-    $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $argsText = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File {0} -Mode Scheduled -DataRoot {1}' -f (
-        ConvertTo-ParallelScheduleArgument -Value $WorkerPath), (
-        ConvertTo-ParallelScheduleArgument -Value $DataRoot)
+    # powershell.exe -WindowStyle Hidden still flashes a console for a moment,
+    # which is visible every hour. wscript.exe has no window and starts
+    # PowerShell already hidden through RunHidden.vbs next to the worker.
+    $runner = Join-Path ([IO.Path]::GetDirectoryName($WorkerPath)) 'RunHidden.vbs'
+    if (Test-Path -LiteralPath $runner -PathType Leaf) {
+        $exe = Join-Path $env:SystemRoot 'System32\wscript.exe'
+        $argsText = '//B //Nologo {0} {1} -Mode Scheduled -DataRoot {2}' -f (
+            ConvertTo-ParallelScheduleArgument -Value $runner), (
+            ConvertTo-ParallelScheduleArgument -Value $WorkerPath), (
+            ConvertTo-ParallelScheduleArgument -Value $DataRoot)
+    } else {
+        $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $argsText = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File {0} -Mode Scheduled -DataRoot {1}' -f (
+            ConvertTo-ParallelScheduleArgument -Value $WorkerPath), (
+            ConvertTo-ParallelScheduleArgument -Value $DataRoot)
+    }
     $action = New-ScheduledTaskAction -Execute $exe -Argument $argsText -WorkingDirectory ([IO.Path]::GetDirectoryName($WorkerPath))
     # Daily runs also repeat hourly after the slot, so a run that failed because
     # Codex was unavailable is retried the same day. No repetition duration means
