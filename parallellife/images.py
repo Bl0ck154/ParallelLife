@@ -10,4 +10,3 @@ def decode(path: Path) -> Image.Image:
             raise ValueError("Invalid PNG/JPEG.")
         image.load()
         return ImageOps.exif_transpose(image).convert("RGB")
-
