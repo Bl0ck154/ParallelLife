@@ -42,7 +42,8 @@ def main():
                 deadline = time.monotonic() + 4
                 while not predicate() and time.monotonic() < deadline:
                     window.update()
-                    time.sleep(.02)
+                    if not predicate():
+                        time.sleep(.02)
                 assert predicate(), "automatic sign-in status was not updated"
             try:
                 until(lambda: app.auth_report is not None)
@@ -125,13 +126,22 @@ def main():
                                               version="0.3.1", automatic=True)
                 install.side_effect = None
                 install.return_value = Update("installed", "Version 0.3.1 installed.", version="0.3.1")
-                with patch("parallellife.ui.updater.restart", side_effect=OSError("synthetic restart")) as restart:
-                    app.check_updates()
-                    until(lambda: app.update_result.state == "installed")
-                    install.assert_called_once()
-                    restart.assert_called_once_with(checkout, root)
+                app.check_updates()
+                until(lambda: app.restart_requested)
+                install.assert_called_once()
+                assert app.update_result.state == "installed"
             finally:
-                app.destroy()
+                if not app.restart_requested:
+                    app.destroy()
+            with patch("parallellife.ui._launch", return_value=True), patch("parallellife.ui.updater.restart") as restart:
+                def after_close(*args):
+                    # The next process must be able to acquire the lock.
+                    from parallellife.updater import ui_guard
+                    with ui_guard(checkout):
+                        pass
+                restart.side_effect = after_close
+                assert launch(root, checkout) == 0
+                restart.assert_called_once_with(checkout, root)
         after = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
         assert before == after, "Preview unexpectedly wrote local data"
 

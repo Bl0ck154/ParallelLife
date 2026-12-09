@@ -18,7 +18,7 @@ from uuid import uuid4
 
 from PIL import Image, ImageTk, ImageOps
 
-from .processes import hidden_process_options
+from .processes import Busy, hidden_process_options
 from . import updater
 
 from .activation import active
@@ -95,6 +95,7 @@ class App:
         self.update_queue = queue.SimpleQueue()
         self.update_busy = False
         self.installing_update = False
+        self.restart_requested = False
         self.update_result = None
         self.update_text = tk.StringVar(value="Checking for updates…")
         self.update_summary = tk.StringVar(value="Checking for updates…")
@@ -767,9 +768,18 @@ class App:
             auto = ttk.Checkbutton(form, text="Automatically install available updates when idle",
                                    variable=self.auto_update, command=self.change_auto_update)
             auto.pack(anchor="w", pady=(14,6))
-            ttk.Label(form, text="Checks at startup and hourly while open. Local changes are never overwritten. "
+            ttk.Label(form, text="Checks at startup, hourly while open, and after scheduled wallpaper runs. Local changes are never overwritten. "
                       "Git uses your existing repository access; no credentials are requested or stored by the app.",
                       wraplength=620, style="Muted.TLabel").pack(anchor="w")
+            report = self.root / "update-status.json"
+            if report.is_file():
+                try:
+                    plain(report)
+                    last = json.loads(report.read_text(encoding="utf-8"))
+                    ttk.Label(form, text="Last scheduled check: " + str(last["message"])[:300],
+                              wraplength=620, style="Muted.TLabel").pack(anchor="w", pady=(8, 0))
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass
             self.update_buttons = [check_button, install_button, auto]
             ttk.Button(panel, text="Back to settings", command=lambda: self.navigate("settings")).pack(anchor="w",pady=12)
         self.show_page("updates")
@@ -864,13 +874,11 @@ class App:
             self.auto_update.set(result.automatic)
         self.update_controls()
         if result.state == "installed":
-            try:
-                updater.restart(self.checkout, self.root)
-            except (OSError, ValueError):
-                self.update_text.set("Update installed. Close and reopen ParallelLife.")
-            else:
-                self.destroy()
-                return True
+            # Exit the window before launching the new version, releasing the
+            # checkout guard so the new process can acquire it.
+            self.restart_requested = True
+            self.destroy()
+            return True
         return False
 
     def copy_diagnostic(self):
@@ -1041,6 +1049,21 @@ def window_icons(path: Path) -> list:
 
 
 def launch(root: Path, checkout: Path, *, check_ui=False) -> int:
+    try:
+        with updater.ui_guard(checkout):
+            restart_requested = _launch(root, checkout, check_ui=check_ui)
+    except Busy:
+        messagebox.showinfo("ParallelLife", "ParallelLife is already open or updating.")
+        return 0
+    if restart_requested:
+        try:
+            updater.restart(checkout, root)
+        except (OSError, ValueError):
+            messagebox.showwarning("ParallelLife", "Update installed. Reopen ParallelLife from its shortcut.")
+    return 0
+
+
+def _launch(root: Path, checkout: Path, *, check_ui=False) -> bool:
     if not root.is_absolute():
         raise ValueError("Data root must be absolute.")
     if os.name == "nt":
@@ -1087,6 +1110,6 @@ def launch(root: Path, checkout: Path, *, check_ui=False) -> int:
             assert app.current_page == "preview"
         assert not any(isinstance(child, tk.Toplevel) for child in window.winfo_children()), "Unexpected secondary window"
         app.destroy()
-        return 0
+        return False
     window.mainloop()
-    return 0
+    return app.restart_requested

@@ -1,7 +1,6 @@
 """Shared job lifecycle; platform wallpaper and Codex calls are explicit dependencies."""
 from __future__ import annotations
 
-from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -14,14 +13,11 @@ from uuid import UUID, uuid4
 
 from PIL import Image, ImageFilter, ImageOps
 
+from .processes import Busy, file_lock
 from .bridge import Cancelled, GenerationError, IsolationUnverified, Result, check_cancel, job_file
 from .creative import direction
 from .diversity import guidance, history_signatures, signature
 from .state import consent_matches, due, plain, read_settings, timestamp
-
-
-class Busy(Exception):
-    pass
 
 
 def directory(path: Path) -> Path:
@@ -36,38 +32,9 @@ def directory(path: Path) -> Path:
     return path
 
 
-@contextmanager
 def worker_lock(root: Path):
-    # This lock is shared by all Python manual/scheduled/feedback workers.
-    # Do not activate alongside the legacy PowerShell scheduler/mutex.
-    lock = root / ".worker.lock"
-    if lock.exists() or lock.is_symlink():
-        plain(lock)
-    with lock.open("a+b") as handle:
-        if handle.seek(0, os.SEEK_END) == 0:
-            handle.write(b"0")
-            handle.flush()
-        handle.seek(0)
-        if os.name == "nt":
-            import msvcrt
-            try:
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            except OSError:
-                raise Busy() from None
-        else:
-            import fcntl
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise Busy() from None
-        try:
-            yield
-        finally:
-            handle.seek(0)
-            if os.name == "nt":
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(handle, fcntl.LOCK_UN)
+    # Shared by manual, scheduled and feedback workers.
+    return file_lock(root / ".worker.lock")
 
 
 def atomic_json(path: Path, value) -> None:

@@ -25,6 +25,8 @@ def main() -> int:
     worker.add_argument("--job-id")
     worker.add_argument("--feedback-id")
     worker.add_argument("--rating", choices=["like","dislike","clear","favorite","unfavorite"])
+    update = commands.add_parser("update-idle", help="Check and install an unattended update")
+    update.add_argument("--data-root", type=Path, default=None)
     ui = commands.add_parser("ui", help="Open the shared Python interface")
     ui.add_argument("--data-root", type=Path, default=None)
     ui.add_argument("--check-ui", action="store_true", help=argparse.SUPPRESS)
@@ -43,6 +45,10 @@ def main() -> int:
         except ImportError:
             print("Tkinter and Pillow are required. See docs/python-migration.md.")
             return 1
+    if args.command == "update-idle":
+        from .updater import scheduled_update
+        scheduled_update(checkout, args.data_root or data_root(), python_active=active())
+        return 0
     if args.command == "worker":
         # Cutover and native-image acceptance are explicit engineering gates.
         # This command must not modify legacy state or install tasks before then.
@@ -52,9 +58,13 @@ def main() -> int:
         from .worker import run
         from .bridge import generate
         from .desktop import display_size, apply_wallpaper
-        return run(args.data_root, director_file=checkout / "Director.md", generate=generate,
+        result = run(args.data_root, director_file=checkout / "Director.md", generate=generate,
                    display_size=display_size, apply_wallpaper=apply_wallpaper, mode=args.mode,
                    job_id=args.job_id, feedback_id=args.feedback_id, rating=args.rating)
+        if args.mode == "scheduled":
+            from .updater import scheduled_update
+            scheduled_update(checkout, args.data_root, python_active=True)
+        return result
     with tempfile.TemporaryDirectory(prefix="ParallelLife-probe-") as directory:
         try:
             selected = select_runtime(cwd=Path(directory).resolve(), explicit=args.codex_path)
