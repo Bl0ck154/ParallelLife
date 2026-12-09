@@ -51,7 +51,7 @@ def synthetic_image(explicit: str = "", *, confirmed: bool = False,
         return {"ok": False, "code": "confirmation_required", "liveGenerationAttempted": False}
     from PIL import Image, ImageDraw
     from .bridge import ProcessFailure, _native_protocol, run_process
-    from .worker import decode
+    from .images import decode
     attempted = False
     report = {"nativeImageIsolationVerified": False, "personalPhotosUsed": False,
               "wallpaperApplied": False}

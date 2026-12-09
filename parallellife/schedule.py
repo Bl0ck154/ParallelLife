@@ -75,7 +75,7 @@ def linux_units(plan: Schedule) -> dict[str, str]:
         "[Service]", "Type=oneshot",
         "WorkingDirectory=" + systemd_arg(str(plan.checkout), expand_env=False),
         "ExecStart=" + " ".join(systemd_arg(a) for a in plan.argv),
-        "TimeoutStartSec=15min", "",
+        "TimeoutStartSec=infinity", "",
     ))
     timer = "\n".join((
         "# Managed by ParallelLife Python", "[Unit]",

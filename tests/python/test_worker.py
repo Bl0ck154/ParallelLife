@@ -293,6 +293,80 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(result.concept, "Recovered fixture")
         self.assertTrue(result.image.is_file())
 
+    def test_owned_image_without_description_is_recovered(self):
+        runtime = Runtime(Path(sys.executable), self.home, "file", "codex-cli 0.163.0")
+        def fake(args, prompt, job, env, timeout):
+            folder = self.home / "generated_images" / self.id
+            folder.mkdir(parents=True)
+            Image.new("RGB", (80, 60), "blue").save(folder / "call_1.png")
+            raise ProcessFailure("timeout", None, self.id)
+        result = _native_protocol(runtime, self.job, [self.ref], "Director", [], (160,90), runner=fake)
+        self.assertIn("did not return a valid description", result.concept)
+        self.assertIsNone(result.image_prompt)
+        with Image.open(result.image) as image:
+            self.assertEqual(image.size, (80,60))
+
+    def test_retry_only_before_session_on_transport_failure(self):
+        runtime = Runtime(Path(sys.executable), self.home, "file", "codex-cli 0.163.0")
+        calls = []
+        def fake(args, prompt, job, env, timeout):
+            calls.append(1)
+            if len(calls) < 3:
+                raise ProcessFailure("network", 1, None)
+            folder = self.home / "generated_images" / self.id
+            folder.mkdir(parents=True)
+            Image.new("RGB", (80, 60)).save(folder / "call_1.png")
+            return self.id
+        with patch("parallellife.bridge.retry_pause") as pause:
+            result = _native_protocol(runtime, self.job, [self.ref], "Director", [], (160,90),
+                                      runner=fake, attempts=5)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual([call.args[1] for call in pause.call_args_list], [15,30])
+        self.assertTrue(result.image.is_file())
+
+    def test_no_retry_after_session_or_quota_error(self):
+        runtime = Runtime(Path(sys.executable), self.home, "file", "codex-cli 0.163.0")
+        for category, thread in (("network", self.id), ("quota", None), ("timeout", None)):
+            with self.subTest(category=category):
+                with patch("parallellife.bridge.prepare", return_value=([], "")), \
+                        patch("parallellife.bridge.retry_pause") as pause:
+                    calls = []
+                    def fail(*args):
+                        calls.append(1)
+                        raise ProcessFailure(category, 1, thread)
+                    with self.assertRaises(ProcessFailure):
+                        _native_protocol(runtime, self.job, [self.ref], "Director", [], (160,90),
+                                         runner=fail, attempts=5)
+                    self.assertEqual(len(calls), 1)
+                    pause.assert_not_called()
+
+    def test_stalled_process_returns_owned_image_after_grace(self):
+        folder = self.home / "generated_images" / self.id
+        folder.mkdir(parents=True)
+        path = folder / "call_1.png"
+        script = ("import sys,time,pathlib; sys.stdin.read(); print(" +
+                  repr(self.line.decode()) + ",flush=True); from PIL import Image; Image.new('RGB',(80,60)).save(" +
+                  repr(str(path)) + "); time.sleep(20)")
+        started = time.monotonic()
+        with patch("parallellife.bridge.IMAGE_GRACE_SECONDS", .1):
+            self.assertEqual(run_process([sys.executable, "-c", script], "", self.job,
+                                         {**os.environ, "CODEX_HOME": str(self.home)}, 10), self.id)
+        self.assertLess(time.monotonic() - started, 8)
+        self.assertTrue(path.is_file())
+
+    def test_stalled_incomplete_image_does_not_trigger_grace(self):
+        folder = self.home / "generated_images" / self.id
+        folder.mkdir(parents=True)
+        path = folder / "call_1.png"
+        script = ("import sys,time,pathlib; sys.stdin.read(); print(" +
+                  repr(self.line.decode()) + ",flush=True); pathlib.Path(" +
+                  repr(str(path)) + ").write_bytes(b'not a PNG'); time.sleep(20)")
+        with patch("parallellife.bridge.IMAGE_GRACE_SECONDS", .1):
+            with self.assertRaises(ProcessFailure) as caught:
+                run_process([sys.executable, "-c", script], "", self.job,
+                            {**os.environ, "CODEX_HOME": str(self.home)}, 3)
+        self.assertEqual(caught.exception.category, "timeout")
+
     def test_timeout_and_cancel(self):
         args = [sys.executable, "-c", "import time; time.sleep(20)"]
         start = time.monotonic()

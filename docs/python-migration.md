@@ -1,5 +1,7 @@
 # One Python application for Windows, macOS and Linux
 
+**Current status (0.5.0 candidate):** Windows already uses the shared Python interface with the existing PowerShell generation worker. Installation, first-run photo import, scheduler inspection/repair, unattended updates and dependency preparation are implemented. The native Python worker now has prepared-image queue parity, interrupted output recovery, bounded transport retries and same-session artifact recovery. It remains inactive until the native isolation and actual desktop cutover acceptance in [codex-verification.md](codex-verification.md). Historical package descriptions below explain the migration sequence, not the current Windows UI's capabilities.
+
 The owner selected a portable architecture. Replace the Windows-only PowerShell/WinForms application incrementally, not with three applications. Python 3.12+ is the shared runtime; Tkinter and Pillow are proposed for the shared UI and raster pipeline. They are not dependencies of this initial core package. Existing Windows launchers remain unchanged until feature parity is tested.
 
 ## Package 1 — shared core (this PR)
@@ -76,6 +78,6 @@ Run the manually dispatched Python matrix on Windows, macOS and Linux. Use synth
 
 ## 0.3.0 — Repository updates
 
-The one-window interface includes an Updates page, current version in its header and a short update status in its shared footer. Checks are automatic and non-generating; installation is a fast-forward to the verified official main revision, with idle-time installation and restart enabled by default starting with 0.3.1; an explicit opt-out is persisted. Existing Git credentials are reused noninteractively; no application credential storage. The updater refuses dirty/diverged checkouts and dependencies changes; ignored local files are protected from overwrite. It coordinates with the legacy Windows worker's mutex and the active Python worker lock. It does not activate personal generation or modify legacy settings.
+The one-window interface includes an Updates page, current version in its header and a short update status in its shared footer. Checks are automatic and non-generating; installation is a fast-forward to the verified official main revision, with idle-time installation and restart enabled by default starting with 0.3.1; an explicit opt-out is persisted. Existing Git credentials are reused noninteractively; no application credential storage. The updater refuses dirty/diverged checkouts; ignored local files are protected from overwrite. In 0.5.0, dependency changes are prepared separately and the target UI import is checked before advancing the checkout. It coordinates with the legacy Windows worker's mutex and the active Python worker lock. It does not activate personal generation or modify legacy settings.
 
 CI uses local synthetic Git repositories, actual fast-forward operations, and mocked UI check/install/restart. Windows also exercises the real legacy mutex and console-free launch. Real GitHub access and the user's existing credential helper remain owner-workstation acceptance.

@@ -32,6 +32,9 @@ class ScheduleTest(unittest.TestCase):
         self.assertIn("OnCalendar=*-*-* *:15:00", units[TIMER])
         self.assertIn("Persistent=true", units[TIMER])
         self.assertIn("graphical-session.target", units[SERVICE])
+        # Each Codex attempt is bounded; a service-wide cap must not kill valid
+        # retry, prefetch or dependency-install work mid-flight.
+        self.assertIn("TimeoutStartSec=infinity", units[SERVICE])
         self.assertIn("%% folder", units[SERVICE])
         self.assertIn("$$ Ж", units[SERVICE])
         args = windows_args(self.plan, True)

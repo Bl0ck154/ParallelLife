@@ -16,6 +16,7 @@ from PIL import Image, ImageFilter, ImageOps
 from .processes import Busy, file_lock
 from .bridge import Cancelled, GenerationError, IsolationUnverified, ProcessFailure, Result, check_cancel, job_file
 from .creative import direction
+from .images import decode
 from .diversity import guidance, history_signatures, signature
 from .state import consent_matches, due, plain, read_settings, timestamp
 
@@ -176,14 +177,6 @@ def remove_old(archive: Path, previous: list[dict], kept: list[dict]) -> None:
                 job_file(archive / r["imageFile"], archive).unlink()
             except (OSError, ValueError, GenerationError):
                 pass
-
-
-def decode(path: Path) -> Image.Image:
-    with Image.open(path) as image:
-        if image.format not in ("PNG", "JPEG") or image.width * image.height > 64_000_000:
-            raise ValueError("Invalid PNG/JPEG.")
-        image.load()
-        return ImageOps.exif_transpose(image).convert("RGB")
 
 
 def stage_references(root: Path, job: Path, settings: dict) -> list[Path]:

@@ -4,7 +4,8 @@ import hashlib
 import shutil
 from uuid import uuid4
 from .state import plain
-from .worker import canonical_id, decode, directory
+from .worker import canonical_id, directory
+from .images import decode
 
 def references(root: Path) -> list[Path]:
     folder = root / "references"
