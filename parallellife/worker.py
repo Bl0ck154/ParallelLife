@@ -110,6 +110,7 @@ def prepared_at(queue: Path, jobs: Path, history: list[dict]) -> list[dict]:
     installed = {r["id"] for r in history}
     records = []
     for path in queue.glob("*.json"):
+        recovering = False
         try:
             plain(path)
             r = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -128,7 +129,9 @@ def prepared_at(queue: Path, jobs: Path, history: list[dict]) -> list[dict]:
                     with decode(staged) as decoded:
                         if decoded.size != (r["width"], r["height"]):
                             continue
+                    recovering = True
                     os.replace(staged, image)
+                    recovering = False
                     # The prior worker is no longer alive (we hold its lock).
                     try:
                         clear_job(staged.parent)
@@ -139,6 +142,8 @@ def prepared_at(queue: Path, jobs: Path, history: list[dict]) -> list[dict]:
                     continue
             records.append((queued, r))
         except (OSError, ValueError, KeyError, TypeError, GenerationError):
+            if recovering:
+                raise
             continue
     return [r for _, r in sorted(records, key=lambda pair: pair[0])]
 

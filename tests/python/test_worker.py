@@ -162,6 +162,8 @@ class WorkerTest(unittest.TestCase):
             replace(source, target)
         with patch("parallellife.worker.os.replace", side_effect=fail_move):
             self.assertEqual(self.invoke(), 1)
+            self.assertEqual(self.invoke(job_id=str(uuid4())), 1)
+            self.assertEqual(len(self.calls), 1)
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(self.invoke(), 0)
         self.assertEqual(len(self.calls), 1)
