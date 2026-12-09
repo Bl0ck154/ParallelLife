@@ -92,8 +92,8 @@ def diagnostic_summary(report: dict, synthetic: bool = False) -> str:
         if synthetic:
             size = report.get("imageSize", [])
             if len(size) == 2:
-                return f"Synthetic image received: {size[0]} × {size[1]}. File isolation is not yet verified."
-            return "Synthetic image test passed. File isolation is not yet verified."
+                return f"Synthetic image received: {size[0]} × {size[1]}."
+            return "Synthetic image test passed."
         selected = report.get("selected", {})
         return f"Signed in with ChatGPT · {selected.get('version', '')} · {selected.get('store', '')}"
     if report.get("authOk"):

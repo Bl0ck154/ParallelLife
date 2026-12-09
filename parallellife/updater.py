@@ -120,45 +120,6 @@ def check(root: Path, run=git) -> Update:
         return Update("unavailable", str(exc), automatic=automatic)
 
 
-@contextmanager
-def legacy_worker_guard():
-    """Coordinate with the current Windows rollback worker's per-user mutex."""
-    if os.name != "nt":
-        yield
-        return
-    import csv
-    import ctypes
-    from ctypes import wintypes
-    try:
-        whoami = Path(os.environ["SystemRoot"]) / "System32" / "whoami.exe"
-        result = subprocess.run([str(whoami), "/user", "/fo", "csv", "/nh"],
-                                stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                errors="replace", timeout=5, **hidden_process_options())
-        sid = next(csv.reader(result.stdout.splitlines()))[-1]
-        if result.returncode or not re.fullmatch(r"S-\d+(?:-\d+)+", sid):
-            raise ValueError()
-    except (OSError, ValueError, KeyError, IndexError, StopIteration, subprocess.TimeoutExpired):
-        raise UpdateError("Could not verify that the legacy worker is idle.") from None
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
-    kernel.CreateMutexW.restype = wintypes.HANDLE
-    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-    kernel.WaitForSingleObject.restype = wintypes.DWORD
-    kernel.ReleaseMutex.argtypes = [wintypes.HANDLE]
-    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-    handle = kernel.CreateMutexW(None, False, "Global\\ParallelLife-" + sid)
-    if not handle:
-        raise UpdateError("Could not lock the legacy wallpaper worker.")
-    owned = False
-    try:
-        owned = kernel.WaitForSingleObject(handle, 0) in (0, 0x80)
-        if not owned:
-            raise UpdateError("Wallpaper generation is active. Try the update later.")
-        yield
-    finally:
-        if owned:
-            kernel.ReleaseMutex(handle)
-        kernel.CloseHandle(handle)
 
 
 def verify_target(root: Path, update: Update, run=git) -> None:
@@ -179,8 +140,7 @@ def verify_target(root: Path, update: Update, run=git) -> None:
         raise UpdateError("The new version could not be prepared or verified. The current version was kept.") from None
 
 
-def install(root: Path, expected: Update, run=git, *, data_root: Path | None = None,
-            python_active: bool = False) -> Update:
+def install(root: Path, expected: Update, run=git, *, data_root: Path | None = None) -> Update:
     try:
         if expected.state != "available" or not SHA.fullmatch(expected.target):
             raise UpdateError("No verified update is available.")
@@ -190,13 +150,11 @@ def install(root: Path, expected: Update, run=git, *, data_root: Path | None = N
             raise UpdateError("The checkout or available update changed. Check again.")
         with ExitStack() as stack:
             if data_root is not None:
-                stack.enter_context(legacy_worker_guard())
-                if python_active:
-                    from .worker import worker_lock
-                    try:
-                        stack.enter_context(worker_lock(data_root))
-                    except Busy:
-                        raise UpdateError("Wallpaper generation is active. Try the update later.") from None
+                from .worker import worker_lock
+                try:
+                    stack.enter_context(worker_lock(data_root))
+                except Busy:
+                    raise UpdateError("Wallpaper generation is active. Try the update later.") from None
             validate_checkout(root, run)
             if run(root, "rev-parse", "HEAD") != fresh.current:
                 raise UpdateError("The checkout changed. Check again.")
@@ -229,7 +187,7 @@ def ui_guard(root: Path):
         yield
 
 
-def unattended(root: Path, data_root: Path, run=git, *, python_active: bool = False) -> Update:
+def unattended(root: Path, data_root: Path, run=git) -> Update:
     """Install verified updates after a scheduled run, without starting a GUI."""
     if not auto_preference(root, run):
         return Update("skipped", "Automatic updates are disabled or unavailable.")
@@ -239,28 +197,25 @@ def unattended(root: Path, data_root: Path, run=git, *, python_active: bool = Fa
     try:
         with ui_guard(root):
             if expected.state == "current":
-                with ExitStack() as stack:
-                    stack.enter_context(legacy_worker_guard())
-                    if python_active:
-                        from .worker import worker_lock
-                        stack.enter_context(worker_lock(data_root))
+                from .worker import worker_lock
+                with worker_lock(data_root):
                     dependencies.prune(root)
                 return expected
             if expected.state != "available":
                 return expected
-            return install(root, expected, run, data_root=data_root, python_active=python_active)
+            return install(root, expected, run, data_root=data_root)
     except Busy:
         return Update("skipped", "ParallelLife is open; its own updater will handle the update.")
     except (OSError, UpdateError):
         return Update("unavailable", "Could not coordinate with the open application or worker.")
 
 
-def scheduled_update(root: Path, data_root: Path, *, python_active: bool = False) -> None:
+def scheduled_update(root: Path, data_root: Path) -> None:
     """Best effort: an update must not change the wallpaper worker's exit code."""
     from datetime import datetime, timezone
     from .worker import atomic_json, directory
     try:
-        result = unattended(root, data_root, python_active=python_active)
+        result = unattended(root, data_root)
         if result.state != "skipped":
             directory(data_root)
             atomic_json(data_root / "update-status.json",

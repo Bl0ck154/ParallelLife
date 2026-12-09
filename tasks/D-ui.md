@@ -1,5 +1,0 @@
-# D — Minimal UI
-
-Suggested responsibility and files: App.ps1, Start.cmd, tests/Test-D.ps1. Prefer a small UI (WinForms suggested, alternative frameworks welcome), preview current wallpaper, reference folder and explicit consent, generation/cancel/status, schedule toggle/interval, open gallery, feedback. Use contract subprocess and Schedule.ps1; mock when missing. Avoid unnecessary UI complexity and fixed scenario selectors; coordinate where AI calls belong with the lead. Save settings atomically. Keep UI responsive; cancellation only own manual job. Close does not stop independent scheduled job. Test command construction, consent invalidation, settings defaults and UI logic with fakes; real GUI acceptance pending if no Windows. Push branch and open PR.
-
-Exercise engineering judgment. The suggested stack, file list, defaults and interface are not hard limits. If you find a better architecture, explain why, what changes for other agents, and how to keep integration easy. Do not wait for approval to investigate or implement independent improvements; flag incompatible shared changes in the PR.

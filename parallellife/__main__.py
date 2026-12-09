@@ -1,11 +1,10 @@
-"""One portable entrypoint; live worker activation waits for native verification."""
+"""One portable entrypoint for generation, scheduling, updates and diagnostics."""
 import argparse
 import json
 from pathlib import Path
 import tempfile
 
 from .runtime import RuntimeError, select_runtime
-from .activation import active
 from .paths import data_root
 
 
@@ -19,14 +18,12 @@ def main() -> int:
     smoke = commands.add_parser("smoke-codex", help="Owner-only synthetic online generation diagnostic")
     smoke.add_argument("--codex-path", default="")
     smoke.add_argument("--confirm-quota", action="store_true", help="Consent to one synthetic online image attempt")
-    worker = commands.add_parser("worker", help="Shared worker (activation pending)")
+    worker = commands.add_parser("worker", help="Shared wallpaper worker")
     worker.add_argument("--mode", choices=["manual", "scheduled", "feedback"], default="manual")
     worker.add_argument("--data-root", type=Path, required=True)
     worker.add_argument("--job-id")
     worker.add_argument("--feedback-id")
     worker.add_argument("--rating", choices=["like","dislike","clear","favorite","unfavorite"])
-    update = commands.add_parser("update-idle", help="Check and install an unattended update")
-    update.add_argument("--data-root", type=Path, default=None)
     ui = commands.add_parser("ui", help="Open the shared Python interface")
     ui.add_argument("--data-root", type=Path, default=None)
     ui.add_argument("--check-ui", action="store_true", help=argparse.SUPPRESS)
@@ -45,32 +42,16 @@ def main() -> int:
         except ImportError:
             print("Tkinter and Pillow are required. See docs/python-migration.md.")
             return 1
-    if args.command == "update-idle":
-        from .updater import scheduled_update
-        scheduled_update(checkout, args.data_root or data_root(), python_active=active())
-        return 0
     if args.command == "worker":
-        # Cutover and native-image acceptance are explicit engineering gates.
-        # This command must not modify legacy state or install tasks before then.
-        if not active():
-            print("Python worker is not activated: native image isolation and legacy cutover are pending.")
-            return 1
         from .worker import run
         from .bridge import generate
         from .desktop import display_size, apply_wallpaper
-        # Coordinate with any already-running Windows worker during cutover.
-        from .updater import legacy_worker_guard, UpdateError
-        try:
-            with legacy_worker_guard():
-                result = run(args.data_root, director_file=checkout / "Director.md", generate=generate,
-                             display_size=display_size, apply_wallpaper=apply_wallpaper, mode=args.mode,
-                             job_id=args.job_id, feedback_id=args.feedback_id, rating=args.rating)
-        except UpdateError as exc:
-            print(str(exc))
-            return 0 if args.mode == "scheduled" else 1
+        result = run(args.data_root, director_file=checkout / "Director.md", generate=generate,
+                     display_size=display_size, apply_wallpaper=apply_wallpaper, mode=args.mode,
+                     job_id=args.job_id, feedback_id=args.feedback_id, rating=args.rating)
         if args.mode == "scheduled":
             from .updater import scheduled_update
-            scheduled_update(checkout, args.data_root, python_active=True)
+            scheduled_update(checkout, args.data_root)
         return result
     with tempfile.TemporaryDirectory(prefix="ParallelLife-probe-") as directory:
         try:

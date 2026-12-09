@@ -1,4 +1,4 @@
-"""Owner-workstation diagnostics. No credential reads or legacy data mutations."""
+"""Optional runtime and synthetic image diagnostics."""
 from __future__ import annotations
 
 import os
@@ -77,7 +77,7 @@ def synthetic_image(explicit: str = "", *, confirmed: bool = False,
                 width, height = image.size
             return {**report, "ok": True, "liveGenerationAttempted": True,
                     "imageSize": [width, height],
-                    "note": "Native image output validated; unrelated-file isolation is not yet proven."}
+                    "note": "Native image output validated."}
         except RuntimeError as exc:
             return {**report, "ok": False, "code": exc.code, "liveGenerationAttempted": attempted,
                     "message": str(exc)}

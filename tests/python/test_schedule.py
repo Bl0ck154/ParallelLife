@@ -61,7 +61,7 @@ class ScheduleTest(unittest.TestCase):
     def test_windows_inspection_and_summary(self):
         runner = Mock(return_value=subprocess.CompletedProcess([], 0,
             '{"state":"registered","repaired":true,"nextRun":"2026-12-09T09:15:00","lastResult":0}', ""))
-        result = windows_schedule(self.plan.checkout, self.plan.data_root, "Reconcile", runner=runner)
+        result = windows_schedule(self.plan.checkout, self.plan.data_root, "Reconcile", executable=self.plan.executable, runner=runner)
         args = runner.call_args.args[0]
         self.assertIn("Reconcile", args)
         self.assertIn(str(self.plan.data_root), args)
@@ -72,7 +72,17 @@ class ScheduleTest(unittest.TestCase):
         self.assertIn(str(self.plan.executable), runner.call_args.args[0])
         runner.side_effect = subprocess.CalledProcessError(1, args)
         with self.assertRaises(ScheduleError):
-            windows_schedule(self.plan.checkout, self.plan.data_root, "Inspect", runner=runner)
+            windows_schedule(self.plan.checkout, self.plan.data_root, "Inspect", executable=self.plan.executable, runner=runner)
+
+    @unittest.skipUnless(os.name == "nt", "Windows Task Scheduler API")
+    def test_windows_scheduler_migration_mock(self):
+        checkout = Path(__file__).resolve().parents[2]
+        powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive",
+                                 "-ExecutionPolicy", "RemoteSigned", "-File", str(checkout / "tests" / "Test-C.ps1")],
+                                capture_output=True, text=True, errors="replace", timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("C mock tests PASS", result.stdout)
 
     def test_invalid_schedule(self):
         for interval, clock in [(3,"09:00"), (24,"24:00"), (24,"9:00")]:

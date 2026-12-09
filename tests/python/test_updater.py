@@ -114,23 +114,24 @@ class UpdaterTest(unittest.TestCase):
         self.advance()
         result = updater.check(self.clone, self.run)
         @contextmanager
-        def busy():
-            raise updater.UpdateError("Wallpaper generation is active.")
+        def busy(*args):
+            raise updater.Busy()
             yield
-        with patch("parallellife.updater.legacy_worker_guard", busy):
+        with patch("parallellife.worker.worker_lock", busy):
             install = updater.install(self.clone, result, self.run, data_root=self.root / "data")
         self.assertIn("generation is active", install.message)
         self.assertEqual((self.clone / "VERSION").read_text().strip(), "0.3.0")
         self.assertFalse((self.root / "data").exists())
 
-    @unittest.skipUnless(os.name == "nt", "Windows legacy mutex")
-    def test_real_legacy_worker_mutex_is_exclusive(self):
+    @unittest.skipUnless(os.name == "nt", "Windows worker mutex")
+    def test_real_windows_worker_mutex_is_exclusive(self):
+        from parallellife.worker import worker_lock
         entered = threading.Event()
         release = threading.Event()
         errors = []
         def owner():
             try:
-                with updater.legacy_worker_guard():
+                with worker_lock(self.root / "data"):
                     entered.set()
                     release.wait(10)
             except Exception as exc:
@@ -141,8 +142,8 @@ class UpdaterTest(unittest.TestCase):
         try:
             self.assertTrue(entered.wait(5))
             self.assertFalse(errors)
-            with self.assertRaisesRegex(updater.UpdateError, "generation is active"):
-                with updater.legacy_worker_guard():
+            with self.assertRaises(updater.Busy):
+                with worker_lock(self.root / "data"):
                     self.fail("Legacy worker mutex was not exclusive")
         finally:
             release.set()

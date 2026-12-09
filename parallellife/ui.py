@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import platform
 import queue
-import re
 import shutil
 import subprocess
 import sys
@@ -22,7 +21,6 @@ from PIL import Image, ImageTk, ImageOps
 from .processes import Busy, hidden_process_options
 from . import updater
 
-from .activation import active
 from .doctor import diagnose, synthetic_image
 from .state import consent_matches, fingerprint, plain, read_settings
 from .worker import atomic_json, directory, history_at
@@ -87,11 +85,6 @@ def open_folder(path: Path) -> None:
 class App:
     def __init__(self, window: tk.Tk, root: Path, checkout: Path):
         self.window, self.root, self.checkout = window, root, checkout
-        self.enabled = active()
-        # On Windows, generation and feedback run through the proven PowerShell
-        # worker (the same one the daily task uses, with its Codex retries).
-        self.legacy_worker = checkout / "Generate.ps1"
-        self.can_generate = self.enabled or (os.name == "nt" and self.legacy_worker.is_file())
         self.process = None
         self.update_queue = queue.SimpleQueue()
         self.update_busy = False
@@ -130,7 +123,7 @@ class App:
         self.settings = read_settings(root)
         self.codex = tk.StringVar(value=self.settings["codexPath"])
         version = (checkout / "VERSION").read_text().strip()
-        window.title("ParallelLife v" + version + (" — Python preview" if not self.can_generate else ""))
+        window.title("ParallelLife v" + version)
         window.geometry("1080x760")
         window.minsize(800, 620)
         from tkinter import font
@@ -240,7 +233,7 @@ class App:
         self.update_link = ttk.Button(footer, text="Update available", command=lambda: self.navigate("updates"))
         self.navigate("home")
         self.refresh()
-        if self.can_generate and not self.records and not (self.root / "settings.json").exists():
+        if not self.records and not (self.root / "settings.json").exists():
             self.navigate("settings")
         self.poll_after = self.window.after(750, self.poll)
         window.protocol("WM_DELETE_WINDOW", self.close)
@@ -297,7 +290,7 @@ class App:
         elif self.status.winfo_manager():
             self.status.pack_forget()
         busy = self.process is not None
-        self.generate_button.configure(state="normal" if self.can_generate and not busy else "disabled")
+        self.generate_button.configure(state="normal" if not busy else "disabled")
         if busy and self.job_id and not self.cancel_pending:
             if not self.cancel_button.winfo_manager():
                 self.cancel_button.pack(side="left", padx=4, after=self.generate_button)
@@ -308,7 +301,7 @@ class App:
         for key, button in self.feedback_buttons.items():
             active = (key == "favorite" and favorite) or key == rating
             button.configure(**self.rating_look(key, active),
-                             state="normal" if self.can_generate and self.selected and not busy else "disabled")
+                             state="normal" if self.selected and not busy else "disabled")
 
     def rating_look(self, key, active):
         """Button options for a rating toggle: colour emoji when available, faded until chosen."""
@@ -319,8 +312,6 @@ class App:
 
     def status_message(self) -> str:
         """Only what needs attention: work in progress, or a failure newer than the wallpaper."""
-        if not self.can_generate:
-            return "Preview mode: generation is not available on this system."
         path = self.root / "status.json"
         if not path.exists():
             return ""
@@ -557,7 +548,7 @@ class App:
             for key, button in rate_buttons.items():
                 active = (key == "favorite" and record["favorite"]) or record.get("rating") == key
                 button.configure(**self.rating_look(key, active),
-                                 state="normal" if self.can_generate and self.process is None else "disabled")
+                                 state="normal" if self.process is None else "disabled")
         def export():
             record = selected()
             if not record:
@@ -599,8 +590,6 @@ class App:
         self.show_page("gallery")
 
     def save_settings(self, values):
-        if not self.can_generate:
-            raise ValueError("Python activation is pending.")
         directory(self.root)
         atomic_json(self.root / "settings.json", values)
         self.settings = values
@@ -683,18 +672,17 @@ class App:
         def open_refs():
             try:
                 folder = self.root / "references"
-                if self.can_generate:
-                    directory(folder)
+                directory(folder)
                 open_folder(folder)
             except (OSError, ValueError):
                 self.alert("Reference folder is unavailable.")
         row = ttk.Frame(form)
         row.pack(fill="x", pady=(8, 0))
         ttk.Button(row, text="Add photos…", command=add_photos,
-                   state="normal" if self.can_generate else "disabled").pack(side="left", padx=(0, 8))
+                   state="normal").pack(side="left", padx=(0, 8))
         ttk.Button(row, text="Open photos folder", command=open_refs).pack(side="left")
         ttk.Button(row, text="Allow / revoke", command=consent,
-                   state="normal" if self.can_generate else "disabled").pack(side="left", padx=8)
+                   state="normal").pack(side="left", padx=8)
         consent_status()
         # Existing users keep the schedule first; a new user sees connection/photos first.
         first_setup = not self.records and not (self.root / "settings.json").exists()
@@ -713,8 +701,8 @@ class App:
         interval = tk.StringVar(value=next((k for k, v in intervals.items() if v == self.settings["intervalHours"]), "Every day"))
         daily = tk.StringVar(value=self.settings["dailyTime"])
         ahead = tk.StringVar(value=next((k for k, v in aheads.items() if v == self.settings["prefetchCount"]), "None"))
-        state = "normal" if self.can_generate else "disabled"
-        pick = "readonly" if self.can_generate else "disabled"
+        state = "normal"
+        pick = "readonly"
         ttk.Checkbutton(form, text="Change the wallpaper automatically", variable=automatic, state=state).pack(anchor="w")
         ttk.Label(form, textvariable=self.scheduler_text, style="Muted.TLabel", wraplength=620).pack(anchor="w")
         # One row of labelled fields; the columns share the width instead of leaving it empty.
@@ -732,39 +720,25 @@ class App:
                 values = {**self.settings, "codexPath":self.codex.get(), "autoEnabled":automatic.get(),
                           "intervalHours":intervals[interval.get()], "dailyTime":daily.get(),
                           "prefetchCount":aheads[ahead.get()]}
-                if not self.enabled:
-                    self.save_legacy_schedule(values)
-                    self.show_page("home")
-                    return
                 plan = current_plan(self.root, values, self.checkout)
-                if values["autoEnabled"] and not consent_matches(values, references(self.root)):
-                    raise ValueError("Consent required.")
                 old = dict(self.settings)
-                # Disable generation in the stored snapshot before altering tasks;
-                # a trigger racing the change cannot submit a job.
-                self.save_settings({**values, "autoEnabled":False})
-                try:
-                    configure(plan, values["autoEnabled"])
+                with self.scheduler_lock:
                     self.save_settings(values)
-                except Exception:
                     try:
-                        configure(current_plan(self.root, old, self.checkout), old["autoEnabled"])
-                        self.save_settings(old)
+                        configure(plan, values["autoEnabled"])
                     except Exception:
-                        self.save_settings({**old, "autoEnabled":False})
-                    raise
+                        self.save_settings(old)
+                        raise
                 self.check_schedule()
                 self.show_page("home")
             except Exception:
-                self.alert("Could not save schedule or settings. Review consent and native scheduler availability.")
+                self.alert("Could not save the schedule. The previous settings were kept.")
         ttk.Button(grid, text="Save", command=save, state=state, style="Primary.TButton").grid(row=1, column=3, sticky="nsew", pady=(3, 0))
-        if not self.can_generate:
-            ttk.Label(form, text="Preview mode: legacy data is read-only.").pack(anchor="w")
         self.show_page("settings")
 
     def check_schedule(self):
-        if os.name != "nt" or not self.can_generate:
-            self.scheduler_text.set("Native scheduler activation is pending.")
+        if os.name != "nt":
+            self.scheduler_text.set("Automatic changes enabled." if self.settings["autoEnabled"] else "Automatic changes are off.")
             return
         if self.scheduler_busy:
             self.scheduler_pending = True
@@ -774,27 +748,13 @@ class App:
             try:
                 with self.scheduler_lock:
                     settings = read_settings(self.root)
-                    # Only restore a schedule that the user already enabled with
-                    # matching consent; a disabled or changed setup is read-only.
-                    try:
-                        repair = settings["autoEnabled"] and consent_matches(settings, references(self.root))
-                    except (OSError, ValueError):
-                        repair = False
-                    executable = current_plan(self.root, settings, self.checkout).executable if self.enabled else None
-                    if self.enabled and repair:
-                        # Do not replace the scheduled action while an older
-                        # Windows generation owns the existing user mutex.
-                        try:
-                            with updater.legacy_worker_guard():
-                                report = windows_schedule(self.checkout, self.root, "Reconcile", executable=executable)
-                        except updater.UpdateError:
-                            report = windows_schedule(self.checkout, self.root, "Inspect", executable=executable)
-                    else:
-                        report = windows_schedule(self.checkout, self.root, "Reconcile" if repair else "Inspect",
-                                                  executable=executable)
+                    # Scheduling and consent are separate: the worker validates
+                    # the exact staged references before each online generation.
+                    repair = settings["autoEnabled"]
+                    executable = current_plan(self.root, settings, self.checkout).executable
+                    report = windows_schedule(self.checkout, self.root, "Reconcile" if repair else "Inspect",
+                                              executable=executable)
                 summary = schedule_summary(report)
-                if settings["autoEnabled"] and not repair:
-                    summary += " Review reference consent before automatic generation."
             except (OSError, ValueError, ScheduleError):
                 summary = "Scheduled task could not be checked. Review settings."
             self.scheduler_queue.put(summary)
@@ -820,27 +780,6 @@ class App:
             self.auth_text.set("Codex: complete sign-in in the opened window.")
         except (OSError, CodexRuntimeError):
             self.alert("Could not start the official Codex sign-in. See the Codex installation instructions.")
-
-    def save_legacy_schedule(self, values):
-        """Windows: persist settings, then register the PowerShell worker's task."""
-        if values["autoEnabled"] and not consent_matches(values, references(self.root)):
-            raise ValueError("Consent required.")
-        if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", values["dailyTime"]):
-            raise ValueError("Invalid time.")
-        old = dict(self.settings)
-        def apply(settings):
-            self.save_settings(settings)
-            windows_schedule(self.checkout, self.root)
-        with self.scheduler_lock:
-            try:
-                apply(values)
-            except Exception:
-                try:
-                    apply(old)
-                except Exception:
-                    self.save_settings({**old, "autoEnabled": False})
-                raise
-        self.check_schedule()
 
     def updates_page(self):
         if "updates" not in self.pages:
@@ -935,7 +874,7 @@ class App:
         expected = self.update_result
         def work():
             try:
-                result = updater.install(self.checkout, expected, data_root=self.root, python_active=self.enabled)
+                result = updater.install(self.checkout, expected, data_root=self.root)
             except Exception:
                 result = updater.Update("unavailable", "Could not safely install the update.")
             self.update_queue.put(("install", result))
@@ -1030,18 +969,10 @@ class App:
         threading.Thread(target=work, daemon=True).start()
 
     def start_worker(self, mode, *args):
-        if self.installing_update or not self.can_generate or self.process is not None:
+        if self.installing_update or self.process is not None:
             return
-        if self.enabled:
-            cmd = [sys.executable, "-m", "parallellife", "worker", "--mode", mode,
-                   "--data-root", str(self.root), *args]
-        else:
-            names = {"--job-id": "-JobId", "--feedback-id": "-FeedbackId", "--rating": "-Rating"}
-            powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-            cmd = [str(powershell), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
-                   "-ExecutionPolicy", "RemoteSigned", "-File", str(self.legacy_worker),
-                   "-Mode", mode.capitalize(), "-DataRoot", str(self.root),
-                   *(names.get(arg, arg) for arg in args)]
+        cmd = [sys.executable, "-m", "parallellife", "worker", "--mode", mode,
+               "--data-root", str(self.root), *args]
         self.process = subprocess.Popen(cmd, cwd=self.checkout, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                         start_new_session=os.name != "nt",
@@ -1073,7 +1004,7 @@ class App:
             self.alert("Could not launch the feedback worker.")
 
     def cancel(self):
-        if self.can_generate and self.job_id and self.process and self.process.poll() is None:
+        if self.job_id and self.process and self.process.poll() is None:
             self.cancel_pending = True
             self.refresh()
 

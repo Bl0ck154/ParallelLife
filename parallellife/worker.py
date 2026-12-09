@@ -13,9 +13,10 @@ from uuid import UUID, uuid4
 
 from PIL import Image, ImageFilter, ImageOps
 
-from .processes import Busy, file_lock
-from .bridge import Cancelled, GenerationError, IsolationUnverified, ProcessFailure, Result, check_cancel, job_file
+from .processes import Busy, file_lock, windows_worker_lock
+from .bridge import Cancelled, GenerationError, ProcessFailure, Result, check_cancel, job_file
 from .creative import direction
+from .runtime import RuntimeError as CodexRuntimeError
 from .images import decode
 from .diversity import guidance, history_signatures, signature
 from .state import consent_matches, due, plain, read_settings, timestamp
@@ -35,6 +36,9 @@ def directory(path: Path) -> Path:
 
 def worker_lock(root: Path):
     # Shared by manual, scheduled and feedback workers.
+    if os.name == "nt":
+        return windows_worker_lock()
+    directory(root)
     return file_lock(root / ".worker.lock")
 
 
@@ -239,6 +243,8 @@ def run(root: Path, *, director_file: Path, generate, display_size, apply_wallpa
                            mode, job_id, feedback_id, rating)
     except Busy:
         return 0 if mode == "scheduled" else 1
+    except OSError:
+        return 1
 
 
 def _locked(root, director_file, generate, display_size, apply_wallpaper,
@@ -403,9 +409,7 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
     except Exception as exc:
         cancelled = isinstance(exc, Cancelled) or (job is not None and (job / "cancel.request").exists())
         message = "Generation cancelled." if cancelled else f"Worker failed during {stage}."
-        if isinstance(exc, IsolationUnverified) and not cancelled:
-            message = "Native Codex image isolation is not yet verified. No photos were submitted."
-        elif isinstance(exc, ProcessFailure) and not cancelled:
+        if isinstance(exc, (ProcessFailure, CodexRuntimeError)) and not cancelled:
             message = str(exc)
         elif isinstance(exc, GenerationError) and not cancelled:
             message = "Codex could not complete generation. No new wallpaper was installed."

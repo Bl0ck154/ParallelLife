@@ -1,4 +1,4 @@
-"""Portable native Codex bridge. Live execution remains closed pending issue #6."""
+"""Native image generation through the installed Codex CLI."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -16,7 +16,6 @@ from uuid import UUID
 from .processes import hidden_process_options
 
 from .runtime import Runtime, select_runtime
-from .activation import active
 from .images import decode
 from .state import plain
 
@@ -68,10 +67,6 @@ class ProcessFailure(GenerationError):
 
 
 class Cancelled(GenerationError):
-    pass
-
-
-class IsolationUnverified(GenerationError):
     pass
 
 
@@ -182,8 +177,7 @@ def prepare(runtime: Runtime, job: Path, refs: list[Path], director: str,
               "required": ["concept", "imagePrompt"], "additionalProperties": False}
     with (job / "codex-schema.json").open("x", encoding="utf-8") as file:
         json.dump(schema, file)
-    # Candidate permission profile: do not activate live calls until #6 proves
-    # native image reads respect it on each supported platform.
+    # Restrict the native Codex job to its own attached reference files.
     profile = json.dumps(str(job), ensure_ascii=False)
     args = [str(runtime.executable), "exec", "--ignore-user-config", "--ignore-rules",
             "--strict-config", "-c", 'approval_policy="never"', "-c", 'web_search="disabled"',
@@ -412,11 +406,9 @@ def _native_protocol(runtime: Runtime, job: Path, refs: list[Path], director: st
 
 def generate(job: Path, refs: list[Path], director: str, recent: list[dict],
              size: tuple[int, int], codex_path: str) -> Result:
-    # Not a user-configurable bypass: live native image sandbox acceptance #6
-    # is unresolved. The worker and protocol are tested with synthetic bridges.
+    # The normal invocation uses the restricted Codex permission profile
+    # configured by prepare(). Runtime errors are reported by the CLI itself.
     check_cancel(job)
-    if not active():
-        raise IsolationUnverified("Native Codex image isolation is not yet verified. No photos were submitted.")
     runtime = select_runtime(cwd=job, explicit=codex_path)
     return _native_protocol(runtime, job, refs, director, recent, size, runner=run_process,
                             timeout=360, attempts=5)

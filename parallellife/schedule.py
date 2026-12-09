@@ -1,8 +1,4 @@
-"""Per-user scheduling plans for one Python worker; no system changes on import.
-
-Installation is deliberately not exposed by the preview launcher until the
-native generation gate and legacy-to-Python cutover are verified.
-"""
+"""Per-user scheduling plans for one Python worker."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -234,11 +230,9 @@ def windows_command(checkout: Path, data_root: Path, operation: str) -> list[str
 
 
 def windows_schedule(checkout: Path, data_root: Path, operation: str = "Apply", *,
-                     executable: Path | None = None, runner=subprocess.run) -> dict:
-    """One current-user Windows task, whether the worker is legacy or native."""
-    args = windows_command(checkout, data_root, operation)
-    if executable is not None:
-        args += ["-Python", str(executable)]
+                     executable: Path, runner=subprocess.run) -> dict:
+    """One current-user Windows task, for the shared worker."""
+    args = [*windows_command(checkout, data_root, operation), "-Python", str(executable)]
     try:
         result = runner(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                         errors="replace", timeout=60, check=True, **hidden_process_options())
@@ -266,12 +260,7 @@ def configure(plan: Schedule, enabled: bool) -> None:
     import platform
     system = platform.system()
     if system == "Windows":
-        from .updater import legacy_worker_guard, UpdateError
-        try:
-            with legacy_worker_guard():
-                _run(windows_args(plan, enabled))
-        except UpdateError as exc:
-            raise ScheduleError(str(exc)) from exc
+        _run(windows_args(plan, enabled))
     elif system == "Darwin":
         configure_mac(plan, enabled, home=Path.home(), uid=os.getuid())
     elif system == "Linux":

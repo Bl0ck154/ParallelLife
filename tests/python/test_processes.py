@@ -84,14 +84,14 @@ class ProcessTest(unittest.TestCase):
             self.assertEqual(Path(executable).name.lower(), "pythonw.exe")
 
     @unittest.skipUnless(os.name == "nt", "Windows scheduled launcher")
-    def test_scheduled_launcher_forwards_update_and_preserves_worker_exit(self):
+    def test_existing_scheduled_launcher_forwards_to_python_worker(self):
         checkout = Path(__file__).resolve().parents[2]
         with tempfile.TemporaryDirectory(prefix="ParallelLife scheduled ") as temp:
             root = Path(temp)
             for name in ("RunHidden.vbs", "Start.vbs"):
                 shutil.copyfile(checkout / name, root / name)
             worker = root / "Generate.ps1"
-            worker.write_text("param([string]$Mode, [string]$DataRoot)\nexit 7\n")
+            self.assertFalse(worker.exists())
             (root / "StartPython.pyw").write_text(
                 "import json, sys\nfrom pathlib import Path\n"
                 "Path(__file__).with_name('update.json').write_text(json.dumps(sys.argv[1:]))\n"
@@ -103,10 +103,10 @@ class ProcessTest(unittest.TestCase):
             result = subprocess.run([str(host), "//B", str(root / "RunHidden.vbs"),
                                      str(worker), "-Mode", "Scheduled", "-DataRoot", data],
                                     env=env, timeout=30, **hidden_process_options())
-            self.assertEqual(result.returncode, 7)
+            self.assertEqual(result.returncode, 9)
             import json
             self.assertEqual(json.loads((root / "update.json").read_text()),
-                             ["update-idle", "--data-root", data])
+                             ["worker", "--mode", "scheduled", "--data-root", data])
 
 
 if __name__ == "__main__":

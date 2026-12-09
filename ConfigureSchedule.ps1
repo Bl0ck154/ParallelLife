@@ -13,11 +13,7 @@ $settings = if (Test-Path -LiteralPath $path) {
 $params = @{
     DataRoot = $DataRoot; Enabled = [bool]$settings.autoEnabled
     IntervalHours = [int]$settings.intervalHours; DailyTime = [string]$settings.dailyTime
-    WorkerPath = (Join-Path $PSScriptRoot 'Generate.ps1')
-}
-if ($Python) {
-    $params.Python = $Python
-    $params.Checkout = $PSScriptRoot
+    Python = $Python; Checkout = $PSScriptRoot
 }
 if ($Operation -in @('Enable','Disable')) {
     $params.Enabled = $Operation -eq 'Enable'

@@ -92,15 +92,35 @@ class WorkerTest(unittest.TestCase):
         self.assertFalse(self.applied)
         self.assertEqual(self.status()["state"], "cancelled")
 
-    def test_no_live_bridge_until_isolation_verified(self):
-        self.assertEqual(self.invoke(generate=generate), 1)
-        self.assertIn("No photos were submitted", self.status()["message"])
-        self.assertFalse(self.applied)
+    def test_native_entrypoint_uses_selected_runtime(self):
+        from parallellife.runtime import Runtime
+        runtime = Runtime(Path(sys.executable), self.root / "codex-home", "auto", "codex-cli 0.163.0")
+        def protocol(runtime, job, refs, director, recent, size, **kwargs):
+            self.assertEqual(len(refs), 1)
+            self.assertTrue(refs[0].is_relative_to(job))
+            self.assertEqual(kwargs["attempts"], 5)
+            return self.fake(job, refs, director, recent, size, "")
+        with patch("parallellife.bridge.select_runtime", return_value=runtime) as select, \
+                patch("parallellife.bridge._native_protocol", side_effect=protocol):
+            self.assertEqual(self.invoke(generate=generate), 0)
+        select.assert_called_once()
+        self.assertEqual(len(self.applied), 1)
 
     def test_busy_and_disabled_schedule(self):
-        with worker_lock(self.root):
+        entered, release = threading.Event(), threading.Event()
+        def owner():
+            with worker_lock(self.root):
+                entered.set()
+                release.wait(5)
+        thread = threading.Thread(target=owner)
+        thread.start()
+        try:
+            self.assertTrue(entered.wait(5))
             self.assertEqual(self.invoke(), 1)
             self.assertEqual(self.invoke(mode="scheduled"), 0)
+        finally:
+            release.set()
+            thread.join(5)
         self.assertEqual(self.invoke(mode="scheduled"), 0)
         self.assertFalse((self.root / "status.json").exists())
         self.assertFalse(self.calls)

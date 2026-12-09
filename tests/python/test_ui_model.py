@@ -42,8 +42,8 @@ class UiModelTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             gallery_image(self.root, {**record, "imageFile":"../outside.jpg"})
 
-    def test_diagnostic_summary_does_not_claim_isolation(self):
-        self.assertIn("File isolation is not yet verified", diagnostic_summary({"ok": True,"imageSize":[160,90]}, True))
+    def test_diagnostic_summary_reports_image_delivery(self):
+        self.assertEqual(diagnostic_summary({"ok": True,"imageSize":[160,90]}, True), "Synthetic image received: 160 × 90.")
         self.assertIn("Signed in with ChatGPT", diagnostic_summary({"ok":True,"selected":{"version":"0.163.0","store":"auto"}}))
         self.assertIn("missing", diagnostic_summary({"ok":False,"authOk":True}))
 
@@ -70,7 +70,7 @@ class UiModelTest(unittest.TestCase):
             import_references(self.root, [original, invalid])
         self.assertEqual(references(self.root), [])
 
-    def test_reference_list_read_only_and_worker_gate(self):
+    def test_reference_list_and_disabled_schedule(self):
         self.assertEqual(references(self.root), [])
         self.assertFalse((self.root / "references").exists())
         folder = self.root / "references"
@@ -79,12 +79,15 @@ class UiModelTest(unittest.TestCase):
         (folder / "notes.txt").touch()
         self.assertEqual(references(self.root), [folder / "test.PNG"])
         isolated = self.root / "never-created"
-        result = subprocess.run([sys.executable, "-m", "parallellife", "worker",
-                                 "--mode", "scheduled", "--data-root", str(isolated)],
-                                capture_output=True, timeout=10)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn(b"not activated", result.stdout)
-        self.assertFalse(isolated.exists())
+        from unittest.mock import patch
+        from parallellife.__main__ import main
+        with patch.object(sys, "argv", ["parallellife", "worker", "--mode", "scheduled", "--data-root", str(isolated)]), \
+                patch("parallellife.updater.scheduled_update") as update, \
+                patch("parallellife.bridge.generate", side_effect=AssertionError("disabled schedule generated an image")) as generate:
+            self.assertEqual(main(), 0)
+        generate.assert_not_called()
+        update.assert_called_once()
+        self.assertFalse((isolated / "status.json").exists())
 
 
 if __name__ == "__main__":

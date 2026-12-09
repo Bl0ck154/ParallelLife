@@ -35,6 +35,15 @@ def main():
                 "parallellife.ui.updater.check", return_value=Update("available","Version 0.3.1 is available.",version="0.3.1",automatic=True)) as updates, patch(
                 "parallellife.ui.updater.install", side_effect=AssertionError("auto-install before idle")) as install:
             assert launch(root, checkout, check_ui=True) == 0
+            # Fresh installation is usable immediately, with no preview gate.
+            fresh = root / "fresh-install"
+            fresh_window = tk.Tk()
+            fresh_app = App(fresh_window, fresh, checkout)
+            try:
+                assert fresh_app.current_page == "settings"
+                assert str(fresh_app.generate_button.cget("state")) == "normal"
+            finally:
+                fresh_app.destroy()
             calls.clear()
             window = tk.Tk()
             app = App(window, root, checkout)
