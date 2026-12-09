@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from parallellife.bridge import (Cancelled, GenerationError, Result, _native_protocol, copy_artifact,
+from parallellife.bridge import (Cancelled, GenerationError, ProcessFailure, Result, _native_protocol, copy_artifact,
                                  generate, prepare, read_result, run_process, thread_id)
 from parallellife.runtime import Runtime
 from parallellife.state import fingerprint
@@ -263,6 +263,35 @@ class BridgeTest(unittest.TestCase):
                   "print('x'*2000000); print('y'*2000000,file=sys.stderr)")
         self.assertEqual(run_process([sys.executable, "-c", script], "hello Ж", self.job,
                                      {**os.environ, "PYTHONIOENCODING":"utf-8"}, 10), self.id)
+
+    def test_process_finds_session_after_noise_and_classifies_failure(self):
+        error = json.dumps({"type": "turn.failed", "error": {"message": "HTTP 429 private fixture text"}})
+        script = ("import sys; sys.stdin.read(); print('diagnostic preamble'); print(" +
+                  repr(self.line.decode()) + "); print(" + repr(error) + "); sys.exit(7)")
+        with self.assertRaises(ProcessFailure) as caught:
+            run_process([sys.executable, "-c", script], "", self.job, dict(os.environ), 10)
+        self.assertEqual(caught.exception.diagnostic(), {"category":"quota", "exitCode":7, "sessionStarted":True})
+        self.assertEqual(caught.exception.thread, self.id)
+        self.assertNotIn("private fixture text", str(caught.exception))
+
+    def test_process_classifies_config_error_before_session(self):
+        script = "import sys; sys.stdin.read(); print('error loading config: private path', file=sys.stderr); sys.exit(2)"
+        with self.assertRaises(ProcessFailure) as caught:
+            run_process([sys.executable, "-c", script], "", self.job, dict(os.environ), 10)
+        self.assertEqual(caught.exception.diagnostic(), {"category":"configuration", "exitCode":2, "sessionStarted":False})
+        self.assertNotIn("private path", str(caught.exception))
+
+    def test_completed_owned_artifact_recovered_after_process_failure(self):
+        runtime = Runtime(Path(sys.executable), self.home, "file", "codex-cli 0.163.0")
+        def fake(args, prompt, job, env, timeout):
+            folder = self.home / "generated_images" / self.id
+            folder.mkdir(parents=True)
+            Image.new("RGB", (80, 60), "blue").save(folder / "call_1.png")
+            (job / "result.json").write_text('{"concept":"Recovered fixture","imagePrompt":null}')
+            raise ProcessFailure("network", 1, self.id)
+        result = _native_protocol(runtime, self.job, [self.ref], "Director", [], (160,90), runner=fake)
+        self.assertEqual(result.concept, "Recovered fixture")
+        self.assertTrue(result.image.is_file())
 
     def test_timeout_and_cancel(self):
         args = [sys.executable, "-c", "import time; time.sleep(20)"]

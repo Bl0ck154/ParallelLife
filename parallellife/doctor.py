@@ -50,7 +50,7 @@ def synthetic_image(explicit: str = "", *, confirmed: bool = False,
     if not confirmed:
         return {"ok": False, "code": "confirmation_required", "liveGenerationAttempted": False}
     from PIL import Image, ImageDraw
-    from .bridge import _native_protocol, run_process
+    from .bridge import ProcessFailure, _native_protocol, run_process
     from .worker import decode
     attempted = False
     report = {"nativeImageIsolationVerified": False, "personalPhotosUsed": False,
@@ -80,6 +80,10 @@ def synthetic_image(explicit: str = "", *, confirmed: bool = False,
                     "note": "Native image output validated; unrelated-file isolation is not yet proven."}
         except RuntimeError as exc:
             return {**report, "ok": False, "code": exc.code, "liveGenerationAttempted": attempted,
+                    "message": str(exc)}
+        except ProcessFailure as exc:
+            return {**report, "ok": False, "code": "native_smoke_failed",
+                    "liveGenerationAttempted": attempted, "diagnostic": exc.diagnostic(),
                     "message": str(exc)}
         except Exception:
             return {**report, "ok": False, "code": "native_smoke_failed",

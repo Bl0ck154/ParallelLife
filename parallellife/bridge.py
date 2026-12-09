@@ -24,6 +24,48 @@ class GenerationError(Exception):
     pass
 
 
+# Fixed CLI/transport failure categories from the original #10 investigation.
+# Only diagnostics are inspected; model output is never used for classification.
+_FAILURES = {
+    "configuration": r"unexpected argument|unrecognized (?:option|argument)|unknown (?:flag|field)|error loading config|invalid (?:configuration|toml)|failed to (?:load|parse) config|undefined profile",
+    "sandbox": r"sandbox.{0,120}(?:setup|elevat|denied|failed|not supported|unavailable|permission|requires)|(?:failed|unable|cannot).{0,120}sandbox|access is denied|os error 5\b",
+    "quota": r'rate.limit|usage.limit|quota.exceeded|insufficient.quota|too many requests|(?:status|http|error)[ :="]+429\b',
+    "authentication": r'unauthorized|authentication failed|(?:status|http|error)[ :="]+401\b|not logged in',
+    "capability": r"image.generation.{0,100}(?:unavailable|unsupported|not supported|not enabled)|model.{0,100}(?:not found|not supported)|model_not_found",
+    "network": r'connection refused|connection reset|network error|service unavailable|overloaded|(?:status|http|error)[ :="]+(?:502|503|504)\b',
+}
+_FAILURE_MESSAGES = {
+    "configuration": "CLI rejected its arguments or configuration.",
+    "sandbox": "CLI reported a sandbox or access failure.",
+    "quota": "CLI reported a usage or rate limit.",
+    "authentication": "CLI reported an authentication error.",
+    "capability": "CLI reported an unavailable model or image capability.",
+    "network": "CLI reported a connection or service error.",
+    "timeout": "Codex generation timed out.",
+    "unknown": "No recognized cause was reported.",
+    "protocol": "The CLI did not provide a valid session identity.",
+}
+
+
+def failure_category(message: str) -> str:
+    return next((name for name, pattern in _FAILURES.items()
+                 if re.search(pattern, message, re.I)), "unknown")
+
+
+class ProcessFailure(GenerationError):
+    def __init__(self, category: str, exit_code: int | None, thread: str | None):
+        self.category = category
+        self.exit_code = exit_code
+        self.thread = thread
+        phase = "after session start" if thread else "before session start"
+        code = f"exit {exit_code}, " if exit_code is not None else ""
+        super().__init__(f"Codex failed ({code}{phase}). {_FAILURE_MESSAGES[category]}")
+
+    def diagnostic(self) -> dict:
+        return {"category": self.category, "exitCode": self.exit_code,
+                "sessionStarted": self.thread is not None}
+
+
 class Cancelled(GenerationError):
     pass
 
@@ -187,50 +229,104 @@ def stop_owned(process: subprocess.Popen) -> None:
     process.wait(timeout=5)
 
 
+def bounded_lines(stream):
+    """Discard overlong records (including inline images) without buffering them."""
+    while True:
+        line = stream.readline(16385)
+        if not line:
+            return
+        if len(line) > 16384:
+            while line and not line.endswith(b"\n"):
+                line = stream.readline(16385)
+            continue
+        yield line
+
+
 def run_process(args: list[str], prompt: str, job: Path, env: dict[str, str], timeout: int) -> str:
-    """Drain output without logging. Only the first machine-readable event is retained."""
+    """Drain both pipes; retain only verified session identity and safe failure category."""
     check_cancel(job)
     if not 1 <= timeout <= 3600:
         raise GenerationError("Invalid generation timeout.")
     started = time.monotonic()
     process = subprocess.Popen(args, cwd=job, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL, start_new_session=os.name != "nt",
+                               stderr=subprocess.PIPE, start_new_session=os.name != "nt",
                                **hidden_process_options())
-    first: list[bytes] = []
-    errors: list[bool] = []
-    def drain() -> None:
+    session = None
+    protocol_error = False
+    categories = {}
+    errors = []
+
+    def drain_output() -> None:
+        nonlocal session, protocol_error
         try:
-            first.append(process.stdout.readline(4097))
-            while process.stdout.read(65536):
-                pass
+            for line in bounded_lines(process.stdout):
+                try:
+                    event = json.loads(line)
+                    if not isinstance(event, dict):
+                        continue
+                except (ValueError, UnicodeError):
+                    continue
+                kind = event.get("type")
+                if kind == "thread.started":
+                    try:
+                        identity = thread_id(line)
+                        if session and session != identity:
+                            protocol_error = True
+                        else:
+                            session = identity
+                    except GenerationError:
+                        protocol_error = True
+                elif kind in ("error", "turn.failed") or (
+                        kind == "item.completed" and isinstance(event.get("item"), dict)
+                        and event["item"].get("type") == "error"):
+                    category = failure_category(line.decode("utf-8", errors="replace"))
+                    if category != "unknown":
+                        categories["event"] = category
         except OSError:
             errors.append(True)
+
+    def drain_error() -> None:
+        try:
+            for line in bounded_lines(process.stderr):
+                category = failure_category(line.decode("utf-8", errors="replace"))
+                if category != "unknown":
+                    categories["stderr"] = category
+        except OSError:
+            errors.append(True)
+
     def feed() -> None:
         try:
             with process.stdin:
                 process.stdin.write(prompt.encode("utf-8"))
         except OSError:
             errors.append(True)
-    threads = [threading.Thread(target=target, daemon=True) for target in (drain, feed)]
+
+    threads = [threading.Thread(target=target, daemon=True)
+               for target in (drain_output, drain_error, feed)]
     for thread in threads:
         thread.start()
     try:
         while process.poll() is None or any(t.is_alive() for t in threads):
             check_cancel(job)
             if time.monotonic() - started >= timeout:
-                raise GenerationError("Codex generation timed out.")
+                raise ProcessFailure("timeout", process.poll(), None if protocol_error else session)
             time.sleep(.05)
-        if process.returncode or errors or not first:
-            raise GenerationError("Codex could not complete generation.")
+        if protocol_error:
+            raise ProcessFailure("protocol", process.returncode, None)
+        if process.returncode or errors or not session:
+            category = categories.get("event") or categories.get("stderr") or (
+                "protocol" if not session and process.returncode == 0 else "unknown")
+            raise ProcessFailure(category, process.returncode, session)
         check_cancel(job)
-        return thread_id(first[0])
+        return session
     finally:
         if process.poll() is None or any(t.is_alive() for t in threads):
             stop_owned(process)
         for t in threads:
             t.join(timeout=1)
-        if not threads[0].is_alive():
-            process.stdout.close()
+        for stream, thread in zip((process.stdout, process.stderr), threads):
+            if not thread.is_alive():
+                stream.close()
 
 
 def _native_protocol(runtime: Runtime, job: Path, refs: list[Path], director: str,
@@ -238,7 +334,19 @@ def _native_protocol(runtime: Runtime, job: Path, refs: list[Path], director: st
     """Connect the protocol stages; exercised only with a synthetic runner for now."""
     args, prompt = prepare(runtime, job, refs, director, recent, size)
     started = time.time()
-    thread = runner(args, prompt, job, runtime.environment(), timeout)
+    try:
+        thread = runner(args, prompt, job, runtime.environment(), timeout)
+    except ProcessFailure as exc:
+        # A nonzero process exit need not mean that image generation failed.
+        # Recover only a completed result from this verified session, never another call.
+        check_cancel(job)
+        if exc.thread:
+            try:
+                image = copy_artifact(runtime.codex_home, exc.thread, job, started)
+                return read_result(job, image)
+            except (OSError, ValueError, GenerationError):
+                pass
+        raise
     check_cancel(job)
     image = copy_artifact(runtime.codex_home, thread, job, started)
     return read_result(job, image)

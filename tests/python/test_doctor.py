@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from parallellife.bridge import Result
+from parallellife.bridge import ProcessFailure, Result
 from parallellife.doctor import diagnose, synthetic_image
 from parallellife.runtime import Runtime, RuntimeError
 
@@ -52,6 +52,15 @@ class DoctorTest(unittest.TestCase):
         self.assertFalse(result["personalPhotosUsed"])
         self.assertFalse(result["nativeImageIsolationVerified"])
         self.assertFalse(result["wallpaperApplied"])
+
+    def test_synthetic_smoke_reports_sanitized_process_failure(self):
+        def protocol(*args, **kwargs):
+            raise ProcessFailure("sandbox", 2, None)
+        result = synthetic_image(confirmed=True, selector=lambda **_: self.runtime, protocol=protocol)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["diagnostic"], {"category":"sandbox", "exitCode":2, "sessionStarted":False})
+        self.assertTrue(result["liveGenerationAttempted"])
+        self.assertFalse(result["nativeImageIsolationVerified"])
 
 
 if __name__ == "__main__":
