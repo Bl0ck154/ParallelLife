@@ -60,6 +60,19 @@ class UpdaterTest(unittest.TestCase):
         self.assertEqual((self.clone / "VERSION").read_text().strip(), "0.3.1")
         self.assertEqual(updater.git(self.clone, "rev-parse", "HEAD"), result.target)
 
+    def test_commits_without_version_bump_are_described_honestly(self):
+        self.advance("0.3.1")
+        first = updater.check(self.clone, self.run)
+        self.assertFalse(first.same_version)
+        self.assertEqual(first.message, "Version 0.3.1 is available.")
+        self.assertEqual(updater.install(self.clone, first, self.run).state, "installed")
+        (self.remote / "NOTES.txt").write_text("fix without a version bump\n")
+        self.commit("fix")
+        second = updater.check(self.clone, self.run)
+        self.assertEqual(second.state, "available")
+        self.assertTrue(second.same_version)
+        self.assertEqual(second.message, "A newer build of version 0.3.1 is available.")
+
     def test_dirty_and_unofficial_remote_are_refused(self):
         self.advance()
         result = updater.check(self.clone, self.run)

@@ -39,6 +39,8 @@ class Update:
     version: str = ""
     automatic: bool | None = None
     dependencies_changed: bool = False
+    # True when main has newer commits that did not bump VERSION.
+    same_version: bool = False
 
 
 def git(root: Path, *args: str, timeout: int = 20) -> str:
@@ -112,10 +114,15 @@ def check(root: Path, run=git) -> Update:
         if run(root, "merge-base", current, target) != current:
             raise UpdateError("Local history has diverged. No automatic merge will be performed.")
         changed = bool(run(root, "diff", "--name-only", current, target, "--", "requirements.txt"))
-        message = f"Version {version} is available."
+        # Updates follow commits, so a fix can arrive without a new version number.
+        try:
+            same = run(root, "show", current + ":VERSION") == version
+        except UpdateError:
+            same = False
+        message = f"A newer build of version {version} is available." if same else f"Version {version} is available."
         if changed:
             message += " Dependencies will be prepared before installation."
-        return Update("available", message, current, target, version, automatic, changed)
+        return Update("available", message, current, target, version, automatic, changed, same)
     except UpdateError as exc:
         return Update("unavailable", str(exc), automatic=automatic)
 

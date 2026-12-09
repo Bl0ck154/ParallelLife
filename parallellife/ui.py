@@ -889,7 +889,8 @@ class App:
         self.installing_update = False
         self.update_result = result
         self.update_text.set(result.message)
-        self.update_summary.set({"available": f"Update {result.version} available",
+        self.update_summary.set({"available": "Update available" if result.same_version
+                                 else f"Update {result.version} available",
                                  "current": f"Version {result.version} is up to date",
                                  "installed": "Update installed",
                                  "unavailable": "Update check or installation unavailable"}.get(result.state, result.state))
@@ -1116,6 +1117,8 @@ def _launch(root: Path, checkout: Path, *, check_ui=False) -> bool:
     app = App(window, root, checkout)
     if check_ui:
         window.deiconify()
+        # A fresh installation opens on Settings; measure the preview on Home, where it lives.
+        app.show_page("home")
         # Windows delivers initial mapping/configure events through the full
         # event queue, not necessarily through update_idletasks alone.
         window.update()
