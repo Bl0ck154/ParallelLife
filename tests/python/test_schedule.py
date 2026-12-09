@@ -1,4 +1,5 @@
 import os
+from datetime import datetime, timedelta
 from pathlib import Path
 import plistlib
 import sys
@@ -6,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from parallellife.state import due, DEFAULTS
 from parallellife.schedule import (LABEL, SERVICE, TIMER, Schedule, ScheduleError, configure_linux,
                                    configure_mac, linux_units, mac_agent, windows_args)
 
@@ -21,10 +23,10 @@ class ScheduleTest(unittest.TestCase):
     def test_shared_worker_and_calendar(self):
         agent = plistlib.loads(mac_agent(self.plan))
         self.assertEqual(agent["ProgramArguments"], self.plan.argv)
-        self.assertEqual(agent["StartCalendarInterval"], {"Hour":9,"Minute":15})
+        self.assertEqual(agent["StartCalendarInterval"], {"Minute":15})
         self.assertTrue(agent["RunAtLoad"])
         units = linux_units(self.plan)
-        self.assertIn("OnCalendar=*-*-* 09:15:00", units[TIMER])
+        self.assertIn("OnCalendar=*-*-* *:15:00", units[TIMER])
         self.assertIn("Persistent=true", units[TIMER])
         self.assertIn("graphical-session.target", units[SERVICE])
         self.assertIn("%% folder", units[SERVICE])
@@ -36,6 +38,17 @@ class ScheduleTest(unittest.TestCase):
         hourly = Schedule(self.plan.executable, self.plan.checkout, self.plan.data_root, 6, "09:15")
         self.assertEqual(plistlib.loads(mac_agent(hourly))["StartCalendarInterval"], {"Minute":15})
         self.assertIn("OnCalendar=*-*-* *:15:00", linux_units(hourly)[TIMER])
+
+    def test_daily_retry_and_no_extra_generation(self):
+        settings = {**DEFAULTS, "autoEnabled": True, "dailyTime": "09:15"}
+        slot = datetime.now().astimezone().replace(hour=9, minute=15, second=0, microsecond=0)
+        history = [{"createdUtc": (slot - timedelta(days=1)).isoformat()}]
+        self.assertFalse(due(settings, history, slot - timedelta(hours=1)))
+        self.assertTrue(due(settings, history, slot))
+        # A failed run leaves history unchanged; the next hourly trigger retries.
+        self.assertTrue(due(settings, history, slot + timedelta(hours=1)))
+        history.append({"createdUtc": (slot + timedelta(hours=1, minutes=5)).isoformat()})
+        self.assertFalse(due(settings, history, slot + timedelta(hours=2)))
 
     def test_invalid_schedule(self):
         for interval, clock in [(3,"09:00"), (24,"24:00"), (24,"9:00")]:

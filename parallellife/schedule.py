@@ -44,15 +44,13 @@ class Schedule:
                 "--mode", "scheduled", "--data-root", str(self.data_root)]
 
     @property
-    def hour_minute(self) -> tuple[int, int]:
-        return tuple(map(int, self.daily_time.split(":")))
+    def minute(self) -> int:
+        return int(self.daily_time.split(":")[1])
 
 
 def mac_agent(plan: Schedule) -> bytes:
-    hour, minute = plan.hour_minute
-    calendar = {"Minute": minute}
-    if plan.interval_hours == 24:
-        calendar["Hour"] = hour
+    # The worker owns due time; hourly triggers also retry a failed daily run.
+    calendar = {"Minute": plan.minute}
     return plistlib.dumps({
         "Label": LABEL, "ProgramArguments": plan.argv, "WorkingDirectory": str(plan.checkout),
         "RunAtLoad": True, "StartCalendarInterval": calendar,
@@ -67,8 +65,7 @@ def systemd_arg(value: str, *, expand_env: bool = True) -> str:
 
 
 def linux_units(plan: Schedule) -> dict[str, str]:
-    hour, minute = plan.hour_minute
-    calendar = f"*-*-* {hour:02}:{minute:02}:00" if plan.interval_hours == 24 else f"*-*-* *:{minute:02}:00"
+    calendar = f"*-*-* *:{plan.minute:02}:00"
     service = "\n".join((
         "# Managed by ParallelLife Python",
         "[Unit]", "Description=Generate ParallelLife wallpaper when due",
@@ -95,8 +92,7 @@ def windows_args(plan: Schedule, enabled: bool) -> list[str]:
     return [str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned",
             "-File", str(script), "-Action", "Enable" if enabled else "Disable",
             "-Python", str(plan.executable), "-Checkout", str(plan.checkout),
-            "-DataRoot", str(plan.data_root), "-IntervalHours", str(plan.interval_hours),
-            "-DailyTime", plan.daily_time]
+            "-DataRoot", str(plan.data_root), "-DailyTime", plan.daily_time]
 
 
 def current_plan(data_root: Path, settings: dict, checkout: Path) -> Schedule:
