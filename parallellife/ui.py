@@ -26,7 +26,7 @@ from .doctor import diagnose, synthetic_image
 from .state import consent_matches, fingerprint, plain, read_settings
 from .worker import atomic_json, directory, history_at
 from .ui_model import references, gallery_image, diagnostic_summary, image_prompt, caption_meta
-from .schedule import configure, current_plan
+from .schedule import configure, current_plan, legacy_schedule, schedule_summary, ScheduleError
 
 
 def rating_symbol(key: str, active: bool) -> str:
@@ -105,6 +105,11 @@ class App:
         self.job_id = None
         self.cancel_pending = False
         self.probe_queue = queue.SimpleQueue()
+        self.scheduler_queue = queue.SimpleQueue()
+        self.scheduler_busy = False
+        self.scheduler_lock = threading.Lock()
+        self.scheduler_text = tk.StringVar(value="Checking scheduled task…")
+        self.scheduler_pending = False
         self.checking = False
         self.synthetic_check = False
         self.auth_report = None
@@ -241,6 +246,7 @@ class App:
         window.bind_all("<KeyPress>", self.note_interaction, add="+")
         self.startup_update_after = window.after(100, self.check_updates)
         self.periodic_update_after = window.after(3600000, self.periodic_updates)
+        self.scheduler_after = window.after_idle(self.check_schedule)
 
     def alert(self, message):
         messagebox.showwarning("ParallelLife", message, parent=self.window)
@@ -258,7 +264,7 @@ class App:
         self.destroy()
 
     def destroy(self):
-        for name in ("probe_after", "poll_after", "startup_update_after", "periodic_update_after"):
+        for name in ("probe_after", "poll_after", "startup_update_after", "periodic_update_after", "scheduler_after"):
             callback = getattr(self, name, None)
             if callback is not None:
                 try:
@@ -683,6 +689,7 @@ class App:
         state = "normal" if self.can_generate else "disabled"
         pick = "readonly" if self.can_generate else "disabled"
         ttk.Checkbutton(form, text="Change the wallpaper automatically", variable=automatic, state=state).pack(anchor="w")
+        ttk.Label(form, textvariable=self.scheduler_text, style="Muted.TLabel", wraplength=620).pack(anchor="w")
         # One row of labelled fields; the columns share the width instead of leaving it empty.
         grid = ttk.Frame(form)
         grid.pack(fill="x", pady=(10, 0))
@@ -727,6 +734,33 @@ class App:
             ttk.Label(form, text="Preview mode: legacy data is read-only.").pack(anchor="w")
         self.show_page("settings")
 
+    def check_schedule(self):
+        if self.enabled or os.name != "nt" or not self.can_generate:
+            self.scheduler_text.set("Native scheduler activation is pending.")
+            return
+        if self.scheduler_busy:
+            self.scheduler_pending = True
+            return
+        self.scheduler_busy = True
+        def work():
+            try:
+                with self.scheduler_lock:
+                    settings = read_settings(self.root)
+                    # Only restore a schedule that the user already enabled with
+                    # matching consent; a disabled or changed setup is read-only.
+                    try:
+                        repair = settings["autoEnabled"] and consent_matches(settings, references(self.root))
+                    except (OSError, ValueError):
+                        repair = False
+                    report = legacy_schedule(self.checkout, self.root, "Reconcile" if repair else "Inspect")
+                summary = schedule_summary(report)
+                if settings["autoEnabled"] and not repair:
+                    summary += " Review reference consent before automatic generation."
+            except (OSError, ValueError, ScheduleError):
+                summary = "Scheduled task could not be checked. Review settings."
+            self.scheduler_queue.put(summary)
+        threading.Thread(target=work, daemon=True).start()
+
     def save_legacy_schedule(self, values):
         """Windows: persist settings, then register the PowerShell worker's task."""
         if values["autoEnabled"] and not consent_matches(values, references(self.root)):
@@ -734,22 +768,19 @@ class App:
         if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", values["dailyTime"]):
             raise ValueError("Invalid time.")
         old = dict(self.settings)
-        script = self.checkout / "ConfigureSchedule.ps1"
-        powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
         def apply(settings):
             self.save_settings(settings)
-            subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned",
-                            "-File", str(script), "-DataRoot", str(self.root)],
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=60, check=True, **hidden_process_options())
-        try:
-            apply(values)
-        except Exception:
+            legacy_schedule(self.checkout, self.root)
+        with self.scheduler_lock:
             try:
-                apply(old)
+                apply(values)
             except Exception:
-                self.save_settings({**old, "autoEnabled": False})
-            raise
+                try:
+                    apply(old)
+                except Exception:
+                    self.save_settings({**old, "autoEnabled": False})
+                raise
+        self.check_schedule()
 
     def updates_page(self):
         if "updates" not in self.pages:
@@ -795,6 +826,7 @@ class App:
 
     def periodic_updates(self):
         self.check_updates()
+        self.check_schedule()
         self.periodic_update_after = self.window.after(3600000, self.periodic_updates)
 
     def note_interaction(self, _event):
@@ -827,7 +859,7 @@ class App:
 
     def update_idle(self):
         # Cross-process generation locks are acquired inside install().
-        return self.process is None and not self.checking
+        return self.process is None and not self.checking and not self.scheduler_busy
 
     def install_update(self):
         if self.update_busy or not self.update_result or self.update_result.state != "available":
@@ -987,6 +1019,14 @@ class App:
             self.refresh()
 
     def poll(self):
+        try:
+            self.scheduler_text.set(self.scheduler_queue.get_nowait())
+            self.scheduler_busy = False
+            if self.scheduler_pending:
+                self.scheduler_pending = False
+                self.check_schedule()
+        except queue.Empty:
+            pass
         if self.poll_updates():
             return
         try:

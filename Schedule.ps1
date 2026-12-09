@@ -41,6 +41,77 @@ function Get-ParallelScheduleStart {
     return $next
 }
 
+function Get-ParallelScheduleAction {
+    param([string]$DataRoot, [string]$WorkerPath)
+    # powershell.exe -WindowStyle Hidden still flashes a console for a moment,
+    # which is visible every hour. wscript.exe has no window and starts
+    # PowerShell already hidden through RunHidden.vbs next to the worker.
+    $runner = Join-Path ([IO.Path]::GetDirectoryName($WorkerPath)) 'RunHidden.vbs'
+    if (Test-Path -LiteralPath $runner -PathType Leaf) {
+        $exe = Join-Path $env:SystemRoot 'System32\wscript.exe'
+        $argsText = '//B //Nologo {0} {1} -Mode Scheduled -DataRoot {2}' -f (
+            ConvertTo-ParallelScheduleArgument -Value $runner), (
+            ConvertTo-ParallelScheduleArgument -Value $WorkerPath), (
+            ConvertTo-ParallelScheduleArgument -Value $DataRoot)
+    } else {
+        $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $argsText = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File {0} -Mode Scheduled -DataRoot {1}' -f (
+            ConvertTo-ParallelScheduleArgument -Value $WorkerPath), (
+            ConvertTo-ParallelScheduleArgument -Value $DataRoot)
+    }
+    New-ScheduledTaskAction -Execute $exe -Argument $argsText -WorkingDirectory ([IO.Path]::GetDirectoryName($WorkerPath))
+}
+
+function Get-ParallelScheduleTask {
+    $tasks = @(Get-ScheduledTask -ErrorAction Stop |
+        Where-Object { $_.TaskPath -eq '\' -and $_.TaskName -eq 'ParallelLife' })
+    if ($tasks.Count -gt 1) { throw 'Unexpected duplicate ParallelLife tasks.' }
+    if ($tasks.Count -eq 1) {
+        $owner = $tasks[0].Principal.UserId
+        if ([string]::IsNullOrWhiteSpace($owner) -or
+            (Get-ParallelTaskOwnerSid -UserId $owner) -ne (Get-ParallelScheduleIdentity)) {
+            throw 'The ParallelLife task belongs to another Windows user.'
+        }
+        $tasks[0]
+    }
+}
+
+function Get-ParallelScheduleStatus {
+    param([string]$DataRoot, [bool]$Enabled, [int]$IntervalHours, [string]$DailyTime, [string]$WorkerPath)
+    $task = Get-ParallelScheduleTask
+    if ($null -eq $task) {
+        return @{ state = $(if ($Enabled) { 'missing' } else { 'off' }) }
+    }
+    if ($task.Description -ne 'Generate a ParallelLife desktop wallpaper when due.') {
+        return @{ state = 'unmanaged' }
+    }
+    $expected = Get-ParallelScheduleAction -DataRoot ([IO.Path]::GetFullPath($DataRoot)) -WorkerPath ([IO.Path]::GetFullPath($WorkerPath))
+    $actions = @($task.Actions)
+    $hourly = @($task.Triggers | Where-Object { $_.Repetition -and $_.Repetition.Interval -eq 'PT1H' })
+    $logon = @($task.Triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' -and $_.Enabled })
+    $start = [DateTime]::MinValue
+    $clockMatches = $hourly.Count -eq 1 -and [DateTime]::TryParse($hourly[0].StartBoundary, [ref]$start) -and $start.Minute -eq [int]$DailyTime.Substring(3, 2)
+    if ($IntervalHours -eq 24) { $clockMatches = $clockMatches -and $start.Hour -eq [int]$DailyTime.Substring(0, 2) }
+    $logonMatches = $false
+    if ($logon.Count -eq 1 -and $logon[0].UserId) {
+        try { $logonMatches = (Get-ParallelTaskOwnerSid -UserId $logon[0].UserId) -eq (Get-ParallelScheduleIdentity) } catch { }
+    }
+    $matches = $Enabled -and $task.State -ne 'Disabled' -and $actions.Count -eq 1 -and
+        $actions[0].Execute -eq $expected.Execute -and $actions[0].Arguments -ceq $expected.Arguments -and
+        $actions[0].WorkingDirectory -eq $expected.WorkingDirectory -and
+        $hourly.Count -eq 1 -and $hourly[0].Enabled -and $clockMatches -and
+        $logonMatches -and
+        $task.Settings.StartWhenAvailable -and $task.Settings.MultipleInstances -eq 'IgnoreNew' -and
+        -not $task.Settings.WakeToRun
+    $info = Get-ScheduledTaskInfo -TaskName 'ParallelLife' -TaskPath '\' -ErrorAction Stop
+    return @{
+        state = $(if (-not $matches) { 'stale' } elseif ($task.State -eq 'Running') { 'running' } else { 'registered' })
+        running = ($task.State -eq 'Running')
+        nextRun = $(if ($info.NextRunTime.Year -gt 2000) { $info.NextRunTime.ToString('o') } else { '' })
+        lastResult = $info.LastTaskResult
+    }
+}
+
 function Set-ParallelSchedule {
     [CmdletBinding()]
     param(
@@ -72,18 +143,7 @@ function Set-ParallelSchedule {
     }
 
     $sid = Get-ParallelScheduleIdentity
-    # The fixed task name is shared within the root task folder, so refuse
-    # to overwrite/delete a task owned by a different principal.
-    $existing = @(Get-ScheduledTask -ErrorAction Stop |
-        Where-Object { $_.TaskPath -eq $taskPath -and $_.TaskName -eq $taskName })
-    if ($existing.Count -gt 1) { throw 'Unexpected duplicate ParallelLife tasks.' }
-    if ($existing.Count -eq 1) {
-        $owner = $existing[0].Principal.UserId
-        if ([string]::IsNullOrWhiteSpace($owner) -or
-            (Get-ParallelTaskOwnerSid -UserId $owner) -ne $sid) {
-            throw 'The ParallelLife task belongs to another Windows user.'
-        }
-    }
+    $existing = @(Get-ParallelScheduleTask)
     if (-not $Enabled) {
         if ($existing.Count -eq 1) {
             Unregister-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Confirm:$false -ErrorAction Stop
@@ -91,23 +151,7 @@ function Set-ParallelSchedule {
         return
     }
 
-    # powershell.exe -WindowStyle Hidden still flashes a console for a moment,
-    # which is visible every hour. wscript.exe has no window and starts
-    # PowerShell already hidden through RunHidden.vbs next to the worker.
-    $runner = Join-Path ([IO.Path]::GetDirectoryName($WorkerPath)) 'RunHidden.vbs'
-    if (Test-Path -LiteralPath $runner -PathType Leaf) {
-        $exe = Join-Path $env:SystemRoot 'System32\wscript.exe'
-        $argsText = '//B //Nologo {0} {1} -Mode Scheduled -DataRoot {2}' -f (
-            ConvertTo-ParallelScheduleArgument -Value $runner), (
-            ConvertTo-ParallelScheduleArgument -Value $WorkerPath), (
-            ConvertTo-ParallelScheduleArgument -Value $DataRoot)
-    } else {
-        $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-        $argsText = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File {0} -Mode Scheduled -DataRoot {1}' -f (
-            ConvertTo-ParallelScheduleArgument -Value $WorkerPath), (
-            ConvertTo-ParallelScheduleArgument -Value $DataRoot)
-    }
-    $action = New-ScheduledTaskAction -Execute $exe -Argument $argsText -WorkingDirectory ([IO.Path]::GetDirectoryName($WorkerPath))
+    $action = Get-ParallelScheduleAction -DataRoot $DataRoot -WorkerPath $WorkerPath
     # Daily runs also repeat hourly after the slot, so a run that failed because
     # Codex was unavailable is retried the same day. No repetition duration means
     # indefinite repetition, with no resident service; Generate.ps1 skips without
