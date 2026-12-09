@@ -6,7 +6,9 @@ import tempfile
 import unittest
 from uuid import uuid4
 
-from parallellife.ui_model import gallery_image, record_details, references, diagnostic_summary, gallery_sections
+from PIL import Image
+
+from parallellife.ui_model import import_references, gallery_image, record_details, references, diagnostic_summary, gallery_sections
 
 
 class UiModelTest(unittest.TestCase):
@@ -44,6 +46,29 @@ class UiModelTest(unittest.TestCase):
         self.assertIn("File isolation is not yet verified", diagnostic_summary({"ok": True,"imageSize":[160,90]}, True))
         self.assertIn("Signed in with ChatGPT", diagnostic_summary({"ok":True,"selected":{"version":"0.163.0","store":"auto"}}))
         self.assertIn("missing", diagnostic_summary({"ok":False,"authOk":True}))
+
+    def test_import_reference_photos_preserves_existing_and_deduplicates(self):
+        source = self.root / "source"
+        source.mkdir()
+        original = source / "photo.png"
+        Image.new("RGB", (20, 20), "red").save(original)
+        self.assertEqual(import_references(self.root, [original]), 1)
+        self.assertEqual(import_references(self.root, [original]), 0)
+        first = references(self.root)[0]
+        self.assertEqual(first.read_bytes(), original.read_bytes())
+        Image.new("RGB", (20, 20), "blue").save(original)
+        self.assertEqual(import_references(self.root, [original]), 1)
+        self.assertEqual(len(references(self.root)), 2)
+        self.assertNotEqual(first.read_bytes(), original.read_bytes())
+
+    def test_invalid_selection_does_not_change_references(self):
+        original = self.root / "good.png"
+        Image.new("RGB", (20, 20), "red").save(original)
+        invalid = self.root / "invalid.png"
+        invalid.write_text("invalid")
+        with self.assertRaises((ValueError, OSError)):
+            import_references(self.root, [original, invalid])
+        self.assertEqual(references(self.root), [])
 
     def test_reference_list_read_only_and_worker_gate(self):
         self.assertEqual(references(self.root), [])
