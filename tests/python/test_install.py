@@ -1,5 +1,6 @@
 from pathlib import Path
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,34 @@ class InstallTest(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     install(root)
                 self.assertEqual(run.call_count, 1)
+
+    @unittest.skipUnless(os.name == "nt" and shutil.which("git"), "Windows bootstrap")
+    def test_downloaded_setup_reuses_official_clean_checkout(self):
+        source = Path(__file__).resolve().parents[2] / "Setup.cmd"
+        with tempfile.TemporaryDirectory(prefix="ParallelLife setup ") as directory:
+            root = Path(directory)
+            app = root / "Programs" / "ParallelLife"
+            app.mkdir(parents=True)
+            def git(*args):
+                subprocess.run(["git", "-C", str(app), *args], check=True, capture_output=True)
+            git("init", "-b", "main")
+            git("config", "user.name", "Fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            git("remote", "add", "origin", "https://github.com/Bl0ck154/ParallelLife.git")
+            (app / "Install.cmd").write_text('@echo off\r\necho installed > "%LOCALAPPDATA%\\result.txt"\r\nexit /b 0\r\n')
+            git("add", "Install.cmd")
+            git("commit", "-m", "fixture")
+            env = dict(os.environ, LOCALAPPDATA=str(root))
+            result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", str(source)],
+                                    env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertTrue((root / "result.txt").exists())
+            (root / "result.txt").unlink()
+            (app / "Install.cmd").write_text("echo modified")
+            result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", str(source)],
+                                    env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((root / "result.txt").exists())
 
 
 if __name__ == "__main__":

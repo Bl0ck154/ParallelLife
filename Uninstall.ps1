@@ -21,7 +21,12 @@ try {
         }
     }
     foreach ($task in $tasks) {
-        Unregister-ScheduledTask -TaskName $task.TaskName -TaskPath '\' -Confirm:$false -ErrorAction Stop
+        $data = Join-Path $env:LOCALAPPDATA 'ParallelLife'
+        if ($task.TaskName -eq 'ParallelLife') {
+            Set-ParallelSchedule -DataRoot $data -Enabled $false -IntervalHours 24 -DailyTime '09:00' -WorkerPath (Join-Path $root 'Generate.ps1')
+        } else {
+            & (Join-Path $root 'parallellife\windows_schedule.ps1') -Action Disable
+        }
     }
     $shell = New-Object -ComObject WScript.Shell
     $shortcut = Join-Path $shell.SpecialFolders.Item('Programs') 'ParallelLife.lnk'
