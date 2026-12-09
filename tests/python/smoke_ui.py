@@ -35,6 +35,8 @@ def main():
                 "parallellife.ui.updater.check", return_value=Update("available","Version 0.3.1 is available.",version="0.3.1",automatic=True)) as updates, patch(
                 "parallellife.ui.updater.install", side_effect=AssertionError("auto-install before idle")) as install:
             assert launch(root, checkout, check_ui=True) == 0
+            # The same self-check passes on a fresh installation with no wallpaper yet.
+            assert launch(root / "no-wallpaper-yet", checkout, check_ui=True) == 0
             # Fresh installation is usable immediately, with no preview gate.
             fresh = root / "fresh-install"
             fresh_window = tk.Tk()
