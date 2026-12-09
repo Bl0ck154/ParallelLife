@@ -106,18 +106,89 @@ def history_at(root: Path) -> list[dict]:
         raise ValueError("Invalid history array.")
     seen = set()
     for r in records:
-        if not isinstance(r, dict):
-            raise ValueError("Invalid history record.")
-        id_ = canonical_id(r["id"])
-        if (id_ in seen or r.get("imageFile") not in (id_ + ".jpg", id_ + ".png")
-                or not isinstance(r.get("concept"), str) or not r["concept"].strip()
-                or len(r["concept"]) > 600 or type(r.get("favorite")) is not bool
-                or r.get("rating") not in (None, "like", "dislike")
-                or any(type(r.get(k)) is not int or r[k] < 1 for k in ("width", "height"))):
-            raise ValueError("Invalid history record.")
+        id_ = validate_record(r)
+        if id_ in seen:
+            raise ValueError("Duplicate history record.")
         timestamp(r)
         seen.add(id_)
     return sorted(records, key=timestamp, reverse=True)
+
+
+def validate_record(r: dict) -> str:
+    if not isinstance(r, dict):
+        raise ValueError("Invalid history record.")
+    id_ = canonical_id(r["id"])
+    if (r.get("imageFile") not in (id_ + ".jpg", id_ + ".png")
+            or not isinstance(r.get("concept"), str) or not r["concept"].strip()
+            or len(r["concept"]) > 600 or type(r.get("favorite")) is not bool
+            or r.get("rating") not in (None, "like", "dislike")
+            or any(type(r.get(k)) is not int or r[k] < 1 for k in ("width", "height"))):
+        raise ValueError("Invalid history record.")
+    return id_
+
+
+def clear_prepared(queue: Path, record: dict) -> None:
+    for name in (record["imageFile"], record["id"] + ".json"):
+        path = queue / name
+        if path.exists():
+            plain(path)
+            path.unlink()
+
+
+def prepared_at(queue: Path, jobs: Path, history: list[dict]) -> list[dict]:
+    """Read the existing PowerShell queue format; recover a committed staged image."""
+    if not queue.exists():
+        return []
+    plain(queue)
+    installed = {r["id"] for r in history}
+    records = []
+    for path in queue.glob("*.json"):
+        try:
+            plain(path)
+            r = json.loads(path.read_text(encoding="utf-8-sig"))
+            id_ = validate_record(r)
+            if path.name != id_ + ".json" or r["imageFile"] != id_ + ".jpg":
+                continue
+            if id_ in installed:
+                clear_prepared(queue, r)
+                continue
+            queued = timestamp({"createdUtc": r["queuedUtc"]})
+            image = queue / r["imageFile"]
+            if not image.exists() and r.get("sourceJobId"):
+                staged = jobs / canonical_id(r["sourceJobId"]) / "validated.jpg"
+                if staged.exists():
+                    plain(staged)
+                    with decode(staged) as decoded:
+                        if decoded.size != (r["width"], r["height"]):
+                            continue
+                    os.replace(staged, image)
+                    # The prior worker is no longer alive (we hold its lock).
+                    try:
+                        clear_job(staged.parent)
+                    except (OSError, ValueError):
+                        pass
+            with decode(job_file(image, queue)) as decoded:
+                if decoded.size != (r["width"], r["height"]):
+                    continue
+            records.append((queued, r))
+        except (OSError, ValueError, KeyError, TypeError, GenerationError):
+            continue
+    return [r for _, r in sorted(records, key=lambda pair: pair[0])]
+
+
+def clear_job(job: Path, *, keep_marker: bool = False) -> None:
+    plain(job)
+    for path in job.rglob("*"):
+        plain(path)
+    if keep_marker:
+        for path in job.iterdir():
+            if path.name != "cancel.request":
+                if path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
+    else:
+        shutil.rmtree(job)
 
 
 def retain(records: list[dict], limit: int, current: str) -> list[dict]:
@@ -213,10 +284,67 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
     applied = False
     stage = "settings"
     status_owned = mode != "feedback"
+    recovery_pending = False
 
     def status(state, message, image):
         atomic_json(root / "status.json", {"jobId": job_id, "state": state,
                     "message": message, "updatedUtc": utcnow().isoformat(), "wallpaperFile": image})
+
+    def prepare_one(id_, context, observations):
+        nonlocal stage, recovery_pending
+        stage = "reference consent or image validation"
+        check_cancel(job)
+        refs = stage_references(root, job, settings)
+        size = display_size()
+        if len(size) != 2 or any(type(n) is not int or not 1 <= n <= 65535 for n in size):
+            raise ValueError("Invalid display dimensions.")
+        director = director_file.read_text(encoding="utf-8-sig")
+        prior = context[0].get("creativeRotation") if context else None
+        creative = direction(director, datetime.now().date(), prior)
+        visual = guidance(observations[:4])
+        creative["text"] += "\n\n" + visual["text"]
+        recent = [{k: r.get(k) for k in ("concept", "favorite", "rating")} for r in context[:30]]
+        stage = "generation"
+        started = time.monotonic()
+        result = generate(job, refs, creative["text"], recent, size, settings["codexPath"])
+        check_cancel(job)
+        duration = round(time.monotonic() - started, 1)
+        stage = "generated image validation"
+        if (not isinstance(result, Result) or not isinstance(result.concept, str)
+                or not result.concept.strip() or len(result.concept) > 600):
+            raise ValueError("Invalid generation metadata.")
+        source = job_file(result.image, job)
+        if source in refs or any(os.path.samefile(source, ref) for ref in refs):
+            raise ValueError("Generation returned an input reference.")
+        validated = job / "validated.jpg"
+        width, height = crop(source, validated, size)
+        visual_observed = signature(validated)
+        check_cancel(job)
+        record = {"id": id_, "createdUtc": None, "queuedUtc": utcnow().isoformat(),
+                  "sourceJobId": job_id, "concept": result.concept.strip(),
+                  "imageFile": id_ + ".jpg", "favorite": False, "rating": None,
+                  "width": width, "height": height, "creativeRotation": creative["rotation"],
+                  "generation": {"creativeMode": creative["creativeMode"], "presenceMode": creative["presenceMode"],
+                                 "visualDirection": {k:v for k,v in visual.items() if k != "text"},
+                                 "visualObserved": visual_observed,
+                                 "directorPrompt": creative["text"],
+                                 "directorVersion": hashlib.sha256(director.encode()).hexdigest(),
+                                 "reportedImagePrompt": result.image_prompt, "generationSeconds": duration,
+                                 "referenceCount": len(refs), "displayWidth": size[0], "displayHeight": size[1]}}
+        stage = "prepared image persistence"
+        directory(queue)
+        target = queue / record["imageFile"]
+        meta = queue / (id_ + ".json")
+        if target.exists() or meta.exists():
+            raise ValueError("Prepared image ID already used.")
+        # Commit metadata first: a restart can recover the staged validated JPEG
+        # if the process stops between these two atomic operations.
+        atomic_json(meta, record)
+        recovery_pending = True
+        os.replace(validated, target)
+        recovery_pending = False
+        clear_job(job, keep_marker=True)
+        return record
 
     try:
         settings = read_settings(root)
@@ -239,14 +367,19 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
             atomic_json(root / "history.json", kept)
             remove_old(root / "wallpapers", history, kept)
             return 0
-        if mode == "scheduled" and not due(settings, history, utcnow()):
+        due_now = mode != "scheduled" or due(settings, history, utcnow())
+        queue, jobs, archive = root / "queue", root / "jobs", root / "wallpapers"
+        queued = prepared_at(queue, jobs, history)
+        if not due_now and len(queued) >= settings["prefetchCount"]:
             return 0
         status_owned = True
-        status("running", "Preparing generation.", previous)
         stage = "job preparation"
-        jobs, archive = directory(root / "jobs"), directory(root / "wallpapers")
+        directory(jobs)
+        directory(archive)
         candidate = jobs / job_id
-        if any(r["id"] == job_id for r in history) or any(
+        if any(r["id"] == job_id for r in history):
+            return 0
+        if not any(r["id"] == job_id for r in queued) and any(
                 (archive / (job_id + ext)).exists() for ext in (".png", ".jpg")):
             raise ValueError("Job ID already used.")
         candidate.mkdir(exist_ok=True)
@@ -255,71 +388,66 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
             raise ValueError("Stale job directory.")
         job = candidate
         check_cancel(job)
-        stage = "reference consent or image validation"
-        refs = stage_references(root, job, settings)
-        size = display_size()
-        if len(size) != 2 or any(type(n) is not int or not 1 <= n <= 65535 for n in size):
-            raise ValueError("Invalid display dimensions.")
-        director = director_file.read_text(encoding="utf-8-sig")
-        prior = history[0].get("creativeRotation") if history else None
-        creative = direction(director, datetime.now().date(), prior)
-        visual = guidance(history_signatures(archive, history))
-        creative["text"] += "\n\n" + visual["text"]
-        recent = [{k: r.get(k) for k in ("concept", "favorite", "rating")} for r in history[:30]]
-        stage = "generation"
-        started = time.monotonic()
-        check_cancel(job)
-        result = generate(job, refs, creative["text"], recent, size, settings["codexPath"])
-        check_cancel(job)
-        duration = round(time.monotonic() - started, 1)
-        stage = "generated image validation"
-        if (not isinstance(result, Result) or not isinstance(result.concept, str)
-                or not result.concept.strip() or len(result.concept) > 600):
-            raise ValueError("Invalid generation metadata.")
-        source = job_file(result.image, job)
-        if source in refs or any(os.path.samefile(source, ref) for ref in refs):
-            raise ValueError("Generation returned an input reference.")
-        validated = job / "validated.jpg"
-        width, height = crop(source, validated, size)
-        visual_observed = signature(validated)
-        check_cancel(job)
-        stage = "wallpaper application"
-        target = archive / (job_id + ".jpg")
-        with target.open("xb") as dest:
+
+        if due_now:
+            if not queued:
+                status("running", "Preparing generation.", previous)
+                queued.append(prepare_one(job_id, history, history_signatures(archive, history)))
+            stage = "wallpaper application"
+            status("running", "Installing prepared wallpaper.", previous)
+            item = queued[0]
+            source = job_file(queue / item["imageFile"], queue)
+            target = archive / item["imageFile"]
+            if target.exists():
+                # Crash after copying/applying but before committing history.
+                plain(target)
+                if target.read_bytes() != source.read_bytes():
+                    raise ValueError("Prepared wallpaper conflicts with archive.")
+            else:
+                temporary = job / "install.jpg"
+                shutil.copyfile(source, temporary)
+                os.replace(temporary, target)
             archived = target
-            with validated.open("rb") as src:
-                shutil.copyfileobj(src, dest)
-        check_cancel(job)
-        apply_wallpaper(target)
-        applied = True
-        stage = "history persistence"
-        record = {"id": job_id, "createdUtc": utcnow().isoformat(), "concept": result.concept.strip(),
-                  "imageFile": target.name, "favorite": False, "rating": None,
-                  "width": width, "height": height, "creativeRotation": creative["rotation"],
-                  "generation": {"creativeMode": creative["creativeMode"], "presenceMode": creative["presenceMode"],
-                                 "visualDirection": {k:v for k,v in visual.items() if k != "text"},
-                                 "visualObserved": visual_observed,
-                                 "directorPrompt": creative["text"],
-                                 "directorVersion": hashlib.sha256(director.encode()).hexdigest(),
-                                 "reportedImagePrompt": result.image_prompt, "generationSeconds": duration,
-                                 "referenceCount": len(refs), "displayWidth": size[0], "displayHeight": size[1]}}
-        kept = retain([record, *history], settings["maxHistory"], job_id)
-        atomic_json(root / "history.json", kept)
-        remove_old(archive, history, kept)
-        status("succeeded", "Wallpaper installed.", target.name)
+            check_cancel(job)
+            apply_wallpaper(target)
+            applied = True
+            stage = "history persistence"
+            record = {k: v for k, v in item.items() if k not in ("queuedUtc", "sourceJobId")}
+            record["createdUtc"] = utcnow().isoformat()
+            kept = retain([record, *history], settings["maxHistory"], record["id"])
+            atomic_json(root / "history.json", kept)
+            remove_old(archive, history, kept)
+            history = kept
+            previous = target.name
+            clear_prepared(queue, item)
+            queued.pop(0)
+            status("succeeded", "Wallpaper installed.", previous)
+        prepared = False
+        while len(queued) < settings["prefetchCount"]:
+            check_cancel(job)
+            status("running", f"Preparing wallpaper {len(queued) + 1} of {settings['prefetchCount']} in advance.", previous)
+            context = [*reversed(queued), *history]
+            observations = [*history_signatures(queue, list(reversed(queued))),
+                            *history_signatures(archive, history)]
+            queued.append(prepare_one(str(uuid4()), context, observations))
+            prepared = True
+        if applied or prepared:
+            lead = "Wallpaper installed." if applied else "Next wallpapers prepared."
+            status("succeeded" if applied else "idle", f"{lead} {len(queued)} ready in advance.", previous)
         return 0
     except Exception as exc:
-        cancelled = not applied and (isinstance(exc, Cancelled) or
-                                     (job is not None and (job / "cancel.request").exists()))
+        cancelled = isinstance(exc, Cancelled) or (job is not None and (job / "cancel.request").exists())
         message = "Generation cancelled." if cancelled else f"Worker failed during {stage}."
         if isinstance(exc, IsolationUnverified) and not cancelled:
             message = "Native Codex image isolation is not yet verified. No photos were submitted."
         elif isinstance(exc, GenerationError) and not cancelled:
-            # Do not persist exception content from external tools.
             message = "Codex could not complete generation. No new wallpaper was installed."
         if applied:
-            message = "Wallpaper installed, but local state persistence failed."
             previous = archived.name
+            if stage == "history persistence":
+                message = "Wallpaper installed, but local state persistence failed. Prepared result retained."
+            else:
+                message = "Wallpaper installed. Preparing in advance was interrupted."
         if status_owned:
             try:
                 if not previous and (root / "status.json").exists():
@@ -332,9 +460,12 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
             except Exception:
                 pass
             try:
-                status("cancelled" if cancelled else "failed", message, previous)
+                status("succeeded" if applied and stage != "history persistence" else
+                       "cancelled" if cancelled else "failed", message, previous)
             except Exception:
                 pass
+        if applied and stage != "history persistence":
+            return 0
         return 2 if cancelled else 1
     finally:
         if archived is not None and not applied:
@@ -342,12 +473,8 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
                 archived.unlink()
             except OSError:
                 pass
-        if job is not None:
-            # A generated symlink/junction must not redirect recursive cleanup.
+        if job is not None and not recovery_pending:
             try:
-                plain(job)
-                for path in job.rglob("*"):
-                    plain(path)
-                shutil.rmtree(job)
+                clear_job(job)
             except (OSError, ValueError):
                 pass
