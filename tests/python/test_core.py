@@ -57,6 +57,40 @@ class CoreTest(unittest.TestCase):
                                 home=self.home, system="Windows")
         self.assertEqual(result[:2], [hinted, bundled])
 
+    def _vendor(self, package):
+        return package / "node_modules" / "@openai" / "codex-win32-x64" / "vendor" / "x86_64-pc-windows-msvc" / "bin" / "codex.exe"
+
+    def test_windows_node_manager_shim_without_codex_exe(self):
+        # nvm-windows: the PATH directory holds only shims, with node_modules beside them.
+        node = self.root / "nvm" / "nodejs"
+        codex = node / "node_modules" / "@openai" / "codex"
+        self.touch(node / "codex.cmd")
+        runtime = self._vendor(codex)
+        self.touch(runtime)
+        env = {**self.env, "PATH": str(node), "APPDATA": str(self.root / "empty"), "PROCESSOR_ARCHITECTURE": "AMD64"}
+        with patch("parallellife.runtime._windows_appx_roots", return_value=[]):
+            self.assertEqual(candidates(environ=env, home=self.home, system="Windows"), [runtime])
+
+    def test_windows_pnpm_shim_resolves_relative_package(self):
+        # pnpm: the shim names the package relative to its own folder.
+        bin_dir = self.root / "pnpm"
+        package = bin_dir / "global" / "5" / "node_modules" / "@openai" / "codex"
+        bin_dir.mkdir()
+        (bin_dir / "codex.cmd").write_text(
+            '@ECHO off\r\nnode "%~dp0\\global\\5\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n')
+        runtime = package / "node_modules" / "@openai" / "codex-win32-x64" / "vendor" / "x86_64-pc-windows-msvc" / "bin" / "codex.exe"
+        self.touch(runtime)
+        env = {**self.env, "PATH": str(bin_dir), "APPDATA": str(self.root / "empty"), "PROCESSOR_ARCHITECTURE": "AMD64"}
+        with patch("parallellife.runtime._windows_appx_roots", return_value=[]):
+            self.assertEqual(candidates(environ=env, home=self.home, system="Windows"), [runtime])
+
+    def test_windows_shim_directory_without_codex_is_ignored(self):
+        other = self.root / "other"
+        other.mkdir()
+        env = {**self.env, "PATH": str(other), "APPDATA": str(self.root / "empty")}
+        with patch("parallellife.runtime._windows_appx_roots", return_value=[]):
+            self.assertEqual(candidates(environ=env, home=self.home, system="Windows"), [])
+
     def test_probe_report_never_contains_raw_output(self):
         report = []
         def probe(exe, args, env, cwd):
