@@ -18,14 +18,50 @@ function Find-Python {
     }
 }
 
+function Get-Download($Url, $Path) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if ($curl) {
+        & $curl.Source --fail --location --progress-bar --output $Path $Url
+        if ($LASTEXITCODE -ne 0) { throw 'Download failed. Check the connection and retry.' }
+    } else {
+        Start-BitsTransfer -Source $Url -Destination $Path -DisplayName 'ParallelLife setup'
+    }
+}
+
+# Used only where winget is missing (clean Windows 10): the official python.org installer,
+# accepted only with a valid Python Software Foundation signature.
+function Install-PythonDirect {
+    if (-not [Environment]::Is64BitOperatingSystem) { throw 'Install Python 3.11+ (64-bit) with Tkinter from python.org, then retry Install.cmd.' }
+    $name = 'python-3.12.10-amd64.exe'
+    $installer = Join-Path $env:TEMP $name
+    Write-Host 'winget is not available. Downloading the official Python 3.12 installer (about 27 MB)...'
+    try {
+        Get-Download "https://www.python.org/ftp/python/3.12.10/$name" $installer
+        $signature = Get-AuthenticodeSignature -LiteralPath $installer
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Python Software Foundation') {
+            throw 'The downloaded Python installer is not signed by the Python Software Foundation and was discarded.'
+        }
+        Write-Host 'Installing Python for the current user...'
+        $run = Start-Process -FilePath $installer -Wait -PassThru -ArgumentList @(
+            '/quiet', 'InstallAllUsers=0', 'PrependPath=0', 'Include_launcher=0', 'Include_test=0', 'Include_doc=0', 'Include_tcltk=1', 'Include_pip=1')
+        if ($run.ExitCode -ne 0) { throw 'Python installation failed. Retry or install Python from python.org.' }
+    } finally {
+        Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
+    }
+}
+
 try {
     $python = Find-Python
     if (-not $python) {
         $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
-        if (-not $winget) { throw 'Install Python 3.11+ with Tkinter from python.org, then retry Install.cmd.' }
-        Write-Host 'Installing official Python 3.12 for the current user...'
-        & $winget.Source install --id Python.Python.3.12 --exact --scope user --source winget --accept-package-agreements --accept-source-agreements
-        if ($LASTEXITCODE -ne 0) { throw 'Python installation failed. Retry or install Python from python.org.' }
+        if ($winget) {
+            Write-Host 'Installing official Python 3.12 for the current user...'
+            & $winget.Source install --id Python.Python.3.12 --exact --scope user --source winget --accept-package-agreements --accept-source-agreements
+            if ($LASTEXITCODE -ne 0) { throw 'Python installation failed. Retry or install Python from python.org.' }
+        } else {
+            Install-PythonDirect
+        }
         $python = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'
         if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
             $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')

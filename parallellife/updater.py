@@ -43,8 +43,21 @@ class Update:
     same_version: bool = False
 
 
+def git_executable() -> str | None:
+    """PATH first, then the per-user folder Setup.cmd installs MinGit into."""
+    found = shutil.which("git")
+    if found:
+        return found
+    base = os.environ.get("LOCALAPPDATA")
+    if base:
+        bundled = Path(base) / "Programs" / "Git" / "cmd" / "git.exe"
+        if bundled.is_file():
+            return str(bundled)
+    return None
+
+
 def git(root: Path, *args: str, timeout: int = 20) -> str:
-    executable = shutil.which("git")
+    executable = git_executable()
     if not executable:
         raise UpdateError("Git is not installed. Use a Git clone to enable updates.")
     env = dict(os.environ)
