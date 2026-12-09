@@ -940,11 +940,10 @@ class App:
         self.update_text.set(result.message)
         self.update_summary.set({"available": f"Update {result.version} available",
                                  "current": f"Version {result.version} is up to date",
-                                 "dependencies": "Update requires dependencies",
                                  "installed": "Update installed",
                                  "unavailable": "Update check or installation unavailable"}.get(result.state, result.state))
         # The home screen mentions updates only when there is something to install.
-        if result.state in ("available", "dependencies"):
+        if result.state == "available":
             self.update_link.configure(text=self.update_summary.get())
             if not self.update_link.winfo_manager():
                 self.update_link.pack(side="right")

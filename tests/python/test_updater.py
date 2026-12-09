@@ -1,6 +1,7 @@
 """Real, local Git fixture tests; no network or private repository credentials."""
 from pathlib import Path
 import shutil
+import subprocess
 import os
 import threading
 import tempfile
@@ -23,7 +24,12 @@ class UpdaterTest(unittest.TestCase):
         updater.git(self.remote, "init", "-b", "main")
         updater.git(self.remote, "config", "user.name", "Fixture")
         updater.git(self.remote, "config", "user.email", "fixture@example.invalid")
-        (self.remote / ".gitignore").write_text("/.parallellife-ui.lock\n")
+        (self.remote / ".gitignore").write_text("/.parallellife-ui.lock\n/.dependencies/\n")
+        package = self.remote / "parallellife"
+        package.mkdir()
+        (package / "__init__.py").write_text("")
+        (package / "ui.py").write_text("value = 1\n")
+        (self.remote / "tkinter.py").write_text("# Synthetic Tk import for offline fixture.\n")
         (self.remote / "VERSION").write_text("0.3.0\n")
         (self.remote / "requirements.txt").write_text("Pillow\n")
         self.commit("initial")
@@ -77,9 +83,17 @@ class UpdaterTest(unittest.TestCase):
         (self.remote / "requirements.txt").write_text("Pillow\nnew-fixture-package\n")
         self.advance()
         result = updater.check(self.clone, self.run)
-        self.assertEqual(result.state, "dependencies")
+        self.assertEqual(result.state, "available")
+        self.assertTrue(result.dependencies_changed)
         self.assertTrue(result.automatic)
-        self.assertEqual(updater.install(self.clone, result, self.run).state, "unavailable")
+        with patch("parallellife.updater.dependencies.prepare",
+                   side_effect=subprocess.CalledProcessError(1, ["pip"])):
+            self.assertEqual(updater.install(self.clone, result, self.run).state, "unavailable")
+        self.assertEqual((self.clone / "VERSION").read_text().strip(), "0.3.0")
+        with patch("parallellife.updater.dependencies.prepare") as prepare:
+            self.assertEqual(updater.install(self.clone, result, self.run).state, "installed")
+            prepare.assert_called_once()
+        self.assertEqual((self.clone / "VERSION").read_text().strip(), "0.3.1")
         updater.set_auto(self.clone, False, self.run)
         self.assertFalse(updater.auto_preference(self.clone))
 
@@ -165,6 +179,16 @@ class UpdaterTest(unittest.TestCase):
         result = updater.unattended(self.clone, self.root / "data", self.run)
         self.assertEqual(result.state, "skipped")
         self.assertEqual((self.clone / "VERSION").read_text().strip(), "0.3.0")
+
+    def test_broken_target_never_advances_head(self):
+        (self.remote / "parallellife" / "ui.py").write_text("raise ImportError('broken target')\n")
+        self.advance()
+        expected = updater.check(self.clone, self.run)
+        result = updater.install(self.clone, expected, self.run)
+        self.assertEqual(result.state, "unavailable")
+        self.assertIn("current version was kept", result.message)
+        self.assertEqual(updater.git(self.clone, "rev-parse", "HEAD"), expected.current)
+        self.assertEqual((self.clone / "parallellife" / "ui.py").read_text(), "value = 1\n")
 
     def test_detached_or_other_branch_and_no_clone(self):
         updater.git(self.clone, "checkout", "-b", "experiment")

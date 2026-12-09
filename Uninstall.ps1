@@ -45,7 +45,7 @@ try {
             $changes = & $git.Source -C $root status --porcelain --untracked-files=all
             if ($LASTEXITCODE -eq 0 -and -not $changes) {
                 # Dry run only: preserve any user-created ignored files as well.
-                $extra = & $git.Source -C $root clean -ndx -e .venv -e __pycache__ -e .parallellife-ui.lock
+                $extra = & $git.Source -C $root clean -ndx -e .venv -e .dependencies -e __pycache__ -e .parallellife-ui.lock
                 if ($LASTEXITCODE -eq 0 -and -not $extra) {
                     Set-Location -LiteralPath $env:TEMP
                     [IO.Directory]::Delete($root, $true)

@@ -12,8 +12,7 @@ def install(root: Path) -> None:
     executable = environment / "Scripts" / "python.exe"
     if not executable.is_file():
         subprocess.run([sys.executable, "-m", "venv", str(environment)], check=True)
-    subprocess.run([str(executable), "-m", "pip", "install", "-r",
-                    str(root / "requirements.txt")], check=True)
+    subprocess.run([str(executable), "-m", "parallellife.dependencies"], cwd=root, check=True)
     subprocess.run([str(executable), "-c", "import tkinter; import parallellife.ui"],
                    cwd=root, check=True)
 

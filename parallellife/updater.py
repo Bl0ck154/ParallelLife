@@ -9,7 +9,11 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import zipfile
 
+from . import dependency_path
+from . import dependencies
 from .processes import Busy, file_lock, hidden_process_options, windowless_python
 
 REPOSITORY = "Bl0ck154/ParallelLife"
@@ -34,6 +38,7 @@ class Update:
     target: str = ""
     version: str = ""
     automatic: bool | None = None
+    dependencies_changed: bool = False
 
 
 def git(root: Path, *args: str, timeout: int = 20) -> str:
@@ -106,10 +111,11 @@ def check(root: Path, run=git) -> Update:
             return Update("current", f"Version {version} is up to date.", current, target, version, automatic)
         if run(root, "merge-base", current, target) != current:
             raise UpdateError("Local history has diverged. No automatic merge will be performed.")
-        if run(root, "diff", "--name-only", current, target, "--", "requirements.txt"):
-            return Update("dependencies", f"Version {version} requires a dependency update. Update manually.",
-                          current, target, version, automatic)
-        return Update("available", f"Version {version} is available.", current, target, version, automatic)
+        changed = bool(run(root, "diff", "--name-only", current, target, "--", "requirements.txt"))
+        message = f"Version {version} is available."
+        if changed:
+            message += " Dependencies will be prepared before installation."
+        return Update("available", message, current, target, version, automatic, changed)
     except UpdateError as exc:
         return Update("unavailable", str(exc), automatic=automatic)
 
@@ -155,6 +161,24 @@ def legacy_worker_guard():
         kernel.CloseHandle(handle)
 
 
+def verify_target(root: Path, update: Update, run=git) -> None:
+    """Verify the exact target in an isolated source tree before moving HEAD."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="ParallelLife-update-") as directory:
+            source = Path(directory).resolve()
+            archive = source / "source.zip"
+            run(root, "archive", "--format=zip", "--output=" + str(archive), update.target, timeout=40)
+            with zipfile.ZipFile(archive) as bundle:
+                bundle.extractall(source)
+            if update.dependencies_changed:
+                dependencies.prepare(root, source)
+            else:
+                packages = dependency_path(root, (source / "requirements.txt").read_bytes())
+                dependencies.verify(source, packages if packages.is_dir() else None)
+    except (OSError, ValueError, zipfile.BadZipFile, subprocess.SubprocessError):
+        raise UpdateError("The new version could not be prepared or verified. The current version was kept.") from None
+
+
 def install(root: Path, expected: Update, run=git, *, data_root: Path | None = None,
             python_active: bool = False) -> Update:
     try:
@@ -176,9 +200,17 @@ def install(root: Path, expected: Update, run=git, *, data_root: Path | None = N
             validate_checkout(root, run)
             if run(root, "rev-parse", "HEAD") != fresh.current:
                 raise UpdateError("The checkout changed. Check again.")
+            verify_target(root, fresh, run)
+            # Preparation can take time; recheck the user's checkout before changing it.
+            validate_checkout(root, run)
+            if run(root, "rev-parse", "HEAD") != fresh.current:
+                raise UpdateError("The checkout changed during preparation. Check again.")
             run(root, "merge", "--ff-only", "--no-overwrite-ignore", fresh.target, timeout=40)
             if run(root, "rev-parse", "HEAD") != fresh.target:
                 raise UpdateError("Could not confirm the installed revision.")
+            # Old packages may still be mapped by this process; leave those until
+            # the next maintenance pass running the new version.
+            dependencies.prune(root)
         return Update("installed", f"Version {fresh.version} installed.",
                       fresh.current, fresh.target, fresh.version, fresh.automatic)
     except UpdateError as exc:
@@ -202,15 +234,25 @@ def unattended(root: Path, data_root: Path, run=git, *, python_active: bool = Fa
     if not auto_preference(root, run):
         return Update("skipped", "Automatic updates are disabled or unavailable.")
     expected = check(root, run)
-    if expected.state != "available" or not expected.automatic:
+    if not expected.automatic:
         return expected
     try:
         with ui_guard(root):
+            if expected.state == "current":
+                with ExitStack() as stack:
+                    stack.enter_context(legacy_worker_guard())
+                    if python_active:
+                        from .worker import worker_lock
+                        stack.enter_context(worker_lock(data_root))
+                    dependencies.prune(root)
+                return expected
+            if expected.state != "available":
+                return expected
             return install(root, expected, run, data_root=data_root, python_active=python_active)
     except Busy:
         return Update("skipped", "ParallelLife is open; its own updater will handle the update.")
-    except OSError:
-        return Update("unavailable", "Could not coordinate with the open application.")
+    except (OSError, UpdateError):
+        return Update("unavailable", "Could not coordinate with the open application or worker.")
 
 
 def scheduled_update(root: Path, data_root: Path, *, python_active: bool = False) -> None:

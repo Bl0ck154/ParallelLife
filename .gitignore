@@ -24,3 +24,5 @@ __pycache__/
 
 /.parallellife-ui.lock
 /update-status.json
+
+/.dependencies/

@@ -21,8 +21,7 @@ class InstallTest(unittest.TestCase):
                 self.assertEqual(run.call_args_list[0].args[0],
                                  [sys.executable, "-m", "venv", str(root / ".venv")])
                 self.assertEqual(run.call_args_list[1].args[0],
-                                 [str(executable), "-m", "pip", "install", "-r",
-                                  str(root / "requirements.txt")])
+                                 [str(executable), "-m", "parallellife.dependencies"])
                 self.assertEqual(run.call_args_list[2].kwargs["cwd"], root)
                 shortcut = run.call_args_list[3]
                 self.assertEqual(shortcut.kwargs["env"]["PARALLELLIFE_INSTALL_ROOT"], str(root))
@@ -32,7 +31,7 @@ class InstallTest(unittest.TestCase):
                 run.reset_mock()
                 install(root)
                 self.assertEqual(run.call_count, 3)
-                self.assertEqual(run.call_args_list[0].args[0][1:4], ["-m", "pip", "install"])
+                self.assertEqual(run.call_args_list[0].args[0][1:], ["-m", "parallellife.dependencies"])
 
     def test_failed_dependencies_do_not_create_shortcut(self):
         with tempfile.TemporaryDirectory() as directory:
