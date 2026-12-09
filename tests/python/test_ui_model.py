@@ -6,7 +6,9 @@ import tempfile
 import unittest
 from uuid import uuid4
 
-from parallellife.ui_model import gallery_image, record_details, references, diagnostic_summary, gallery_sections
+from PIL import Image
+
+from parallellife.ui_model import import_references, gallery_image, record_details, references, diagnostic_summary, gallery_sections
 
 
 class UiModelTest(unittest.TestCase):
@@ -40,12 +42,35 @@ class UiModelTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             gallery_image(self.root, {**record, "imageFile":"../outside.jpg"})
 
-    def test_diagnostic_summary_does_not_claim_isolation(self):
-        self.assertIn("File isolation is not yet verified", diagnostic_summary({"ok": True,"imageSize":[160,90]}, True))
+    def test_diagnostic_summary_reports_image_delivery(self):
+        self.assertEqual(diagnostic_summary({"ok": True,"imageSize":[160,90]}, True), "Synthetic image received: 160 × 90.")
         self.assertIn("Signed in with ChatGPT", diagnostic_summary({"ok":True,"selected":{"version":"0.163.0","store":"auto"}}))
         self.assertIn("missing", diagnostic_summary({"ok":False,"authOk":True}))
 
-    def test_reference_list_read_only_and_worker_gate(self):
+    def test_import_reference_photos_preserves_existing_and_deduplicates(self):
+        source = self.root / "source"
+        source.mkdir()
+        original = source / "photo.png"
+        Image.new("RGB", (20, 20), "red").save(original)
+        self.assertEqual(import_references(self.root, [original]), 1)
+        self.assertEqual(import_references(self.root, [original]), 0)
+        first = references(self.root)[0]
+        self.assertEqual(first.read_bytes(), original.read_bytes())
+        Image.new("RGB", (20, 20), "blue").save(original)
+        self.assertEqual(import_references(self.root, [original]), 1)
+        self.assertEqual(len(references(self.root)), 2)
+        self.assertNotEqual(first.read_bytes(), original.read_bytes())
+
+    def test_invalid_selection_does_not_change_references(self):
+        original = self.root / "good.png"
+        Image.new("RGB", (20, 20), "red").save(original)
+        invalid = self.root / "invalid.png"
+        invalid.write_text("invalid")
+        with self.assertRaises((ValueError, OSError)):
+            import_references(self.root, [original, invalid])
+        self.assertEqual(references(self.root), [])
+
+    def test_reference_list_and_disabled_schedule(self):
         self.assertEqual(references(self.root), [])
         self.assertFalse((self.root / "references").exists())
         folder = self.root / "references"
@@ -54,12 +79,15 @@ class UiModelTest(unittest.TestCase):
         (folder / "notes.txt").touch()
         self.assertEqual(references(self.root), [folder / "test.PNG"])
         isolated = self.root / "never-created"
-        result = subprocess.run([sys.executable, "-m", "parallellife", "worker",
-                                 "--mode", "scheduled", "--data-root", str(isolated)],
-                                capture_output=True, timeout=10)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn(b"not activated", result.stdout)
-        self.assertFalse(isolated.exists())
+        from unittest.mock import patch
+        from parallellife.__main__ import main
+        with patch.object(sys, "argv", ["parallellife", "worker", "--mode", "scheduled", "--data-root", str(isolated)]), \
+                patch("parallellife.updater.scheduled_update") as update, \
+                patch("parallellife.bridge.generate", side_effect=AssertionError("disabled schedule generated an image")) as generate:
+            self.assertEqual(main(), 0)
+        generate.assert_not_called()
+        update.assert_called_once()
+        self.assertFalse((isolated / "status.json").exists())
 
 
 if __name__ == "__main__":

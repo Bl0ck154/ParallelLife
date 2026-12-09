@@ -21,3 +21,8 @@ __pycache__/
 *.py[cod]
 .venv/
 /queue/
+
+/.parallellife-ui.lock
+/update-status.json
+
+/.dependencies/

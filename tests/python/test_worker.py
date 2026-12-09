@@ -7,10 +7,11 @@ import threading
 import time
 import unittest
 from uuid import uuid4
+from unittest.mock import patch
 
 from PIL import Image
 
-from parallellife.bridge import (Cancelled, GenerationError, Result, _native_protocol, copy_artifact,
+from parallellife.bridge import (Cancelled, GenerationError, ProcessFailure, Result, _native_protocol, copy_artifact,
                                  generate, prepare, read_result, run_process, thread_id)
 from parallellife.runtime import Runtime
 from parallellife.state import fingerprint
@@ -91,15 +92,35 @@ class WorkerTest(unittest.TestCase):
         self.assertFalse(self.applied)
         self.assertEqual(self.status()["state"], "cancelled")
 
-    def test_no_live_bridge_until_isolation_verified(self):
-        self.assertEqual(self.invoke(generate=generate), 1)
-        self.assertIn("No photos were submitted", self.status()["message"])
-        self.assertFalse(self.applied)
+    def test_native_entrypoint_uses_selected_runtime(self):
+        from parallellife.runtime import Runtime
+        runtime = Runtime(Path(sys.executable), self.root / "codex-home", "auto", "codex-cli 0.163.0")
+        def protocol(runtime, job, refs, director, recent, size, **kwargs):
+            self.assertEqual(len(refs), 1)
+            self.assertTrue(refs[0].is_relative_to(job))
+            self.assertEqual(kwargs["attempts"], 5)
+            return self.fake(job, refs, director, recent, size, "")
+        with patch("parallellife.bridge.select_runtime", return_value=runtime) as select, \
+                patch("parallellife.bridge._native_protocol", side_effect=protocol):
+            self.assertEqual(self.invoke(generate=generate), 0)
+        select.assert_called_once()
+        self.assertEqual(len(self.applied), 1)
 
     def test_busy_and_disabled_schedule(self):
-        with worker_lock(self.root):
+        entered, release = threading.Event(), threading.Event()
+        def owner():
+            with worker_lock(self.root):
+                entered.set()
+                release.wait(5)
+        thread = threading.Thread(target=owner)
+        thread.start()
+        try:
+            self.assertTrue(entered.wait(5))
             self.assertEqual(self.invoke(), 1)
             self.assertEqual(self.invoke(mode="scheduled"), 0)
+        finally:
+            release.set()
+            thread.join(5)
         self.assertEqual(self.invoke(mode="scheduled"), 0)
         self.assertFalse((self.root / "status.json").exists())
         self.assertFalse(self.calls)
@@ -115,6 +136,58 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(self.status()["wallpaperFile"], previous["imageFile"])
         self.assertFalse((self.root / "wallpapers" / (next_id + ".jpg")).exists())
         self.assertNotIn("private diagnostic", self.status()["message"])
+
+    def test_prefetch_and_consume_without_generation(self):
+        self.settings.update(autoEnabled=True, intervalHours=6, prefetchCount=2)
+        atomic_json(self.root / "settings.json", self.settings)
+        self.assertEqual(self.invoke(), 0)
+        self.assertEqual(len(self.calls), 3)
+        queue = self.root / "queue"
+        self.assertEqual(len(list(queue.glob("*.json"))), 2)
+        self.assertEqual(self.invoke(mode="scheduled", job_id=str(uuid4())), 0)
+        self.assertEqual(len(self.calls), 3)
+        self.settings["prefetchCount"] = 0
+        atomic_json(self.root / "settings.json", self.settings)
+        self.assertEqual(self.invoke(job_id=str(uuid4())), 0)
+        self.assertEqual(len(self.calls), 3)
+        self.assertEqual(len(history_at(self.root)), 2)
+        self.assertEqual(len(list(queue.glob("*.json"))), 1)
+
+    def test_recover_after_apply_failure_without_regenerating(self):
+        def fail(_):
+            raise OSError("synthetic application failure")
+        self.assertEqual(self.invoke(apply_wallpaper=fail), 1)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.invoke(), 0)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(history_at(self.root)[0]["id"], self.job)
+
+    def test_recover_after_history_write_failure(self):
+        def fail_history(path, value):
+            if path.name == "history.json":
+                raise OSError("synthetic persistence failure")
+            atomic_json(path, value)
+        with patch("parallellife.worker.atomic_json", side_effect=fail_history):
+            self.assertEqual(self.invoke(), 1)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.invoke(job_id=str(uuid4())), 0)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(history_at(self.root)[0]["id"], self.job)
+
+    def test_recover_after_queue_image_move_failure(self):
+        replace = os.replace
+        def fail_move(source, target):
+            if Path(source).name == "validated.jpg":
+                raise OSError("synthetic interrupted queue commit")
+            replace(source, target)
+        with patch("parallellife.worker.os.replace", side_effect=fail_move):
+            self.assertEqual(self.invoke(), 1)
+            self.assertEqual(self.invoke(job_id=str(uuid4())), 1)
+            self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.invoke(), 0)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(history_at(self.root)[0]["id"], self.job)
 
     def test_outside_and_corrupt_result(self):
         def outside(*_):
@@ -210,6 +283,109 @@ class BridgeTest(unittest.TestCase):
                   "print('x'*2000000); print('y'*2000000,file=sys.stderr)")
         self.assertEqual(run_process([sys.executable, "-c", script], "hello Ж", self.job,
                                      {**os.environ, "PYTHONIOENCODING":"utf-8"}, 10), self.id)
+
+    def test_process_finds_session_after_noise_and_classifies_failure(self):
+        error = json.dumps({"type": "turn.failed", "error": {"message": "HTTP 429 private fixture text"}})
+        script = ("import sys; sys.stdin.read(); print('diagnostic preamble'); print(" +
+                  repr(self.line.decode()) + "); print(" + repr(error) + "); sys.exit(7)")
+        with self.assertRaises(ProcessFailure) as caught:
+            run_process([sys.executable, "-c", script], "", self.job, dict(os.environ), 10)
+        self.assertEqual(caught.exception.diagnostic(), {"category":"quota", "exitCode":7, "sessionStarted":True})
+        self.assertEqual(caught.exception.thread, self.id)
+        self.assertNotIn("private fixture text", str(caught.exception))
+
+    def test_process_classifies_config_error_before_session(self):
+        script = "import sys; sys.stdin.read(); print('error loading config: private path', file=sys.stderr); sys.exit(2)"
+        with self.assertRaises(ProcessFailure) as caught:
+            run_process([sys.executable, "-c", script], "", self.job, dict(os.environ), 10)
+        self.assertEqual(caught.exception.diagnostic(), {"category":"configuration", "exitCode":2, "sessionStarted":False})
+        self.assertNotIn("private path", str(caught.exception))
+
+    def test_completed_owned_artifact_recovered_after_process_failure(self):
+        runtime = Runtime(Path(sys.executable), self.home, "file", "codex-cli 0.163.0")
+        def fake(args, prompt, job, env, timeout):
+            folder = self.home / "generated_images" / self.id
+            folder.mkdir(parents=True)
+            Image.new("RGB", (80, 60), "blue").save(folder / "call_1.png")
+            (job / "result.json").write_text('{"concept":"Recovered fixture","imagePrompt":null}')
+            raise ProcessFailure("network", 1, self.id)
+        result = _native_protocol(runtime, self.job, [self.ref], "Director", [], (160,90), runner=fake)
+        self.assertEqual(result.concept, "Recovered fixture")
+        self.assertTrue(result.image.is_file())
+
+    def test_owned_image_without_description_is_recovered(self):
+        runtime = Runtime(Path(sys.executable), self.home, "file", "codex-cli 0.163.0")
+        def fake(args, prompt, job, env, timeout):
+            folder = self.home / "generated_images" / self.id
+            folder.mkdir(parents=True)
+            Image.new("RGB", (80, 60), "blue").save(folder / "call_1.png")
+            raise ProcessFailure("timeout", None, self.id)
+        result = _native_protocol(runtime, self.job, [self.ref], "Director", [], (160,90), runner=fake)
+        self.assertIn("did not return a valid description", result.concept)
+        self.assertIsNone(result.image_prompt)
+        with Image.open(result.image) as image:
+            self.assertEqual(image.size, (80,60))
+
+    def test_retry_only_before_session_on_transport_failure(self):
+        runtime = Runtime(Path(sys.executable), self.home, "file", "codex-cli 0.163.0")
+        calls = []
+        def fake(args, prompt, job, env, timeout):
+            calls.append(1)
+            if len(calls) < 3:
+                raise ProcessFailure("network", 1, None)
+            folder = self.home / "generated_images" / self.id
+            folder.mkdir(parents=True)
+            Image.new("RGB", (80, 60)).save(folder / "call_1.png")
+            return self.id
+        with patch("parallellife.bridge.retry_pause") as pause:
+            result = _native_protocol(runtime, self.job, [self.ref], "Director", [], (160,90),
+                                      runner=fake, attempts=5)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual([call.args[1] for call in pause.call_args_list], [15,30])
+        self.assertTrue(result.image.is_file())
+
+    def test_no_retry_after_session_or_quota_error(self):
+        runtime = Runtime(Path(sys.executable), self.home, "file", "codex-cli 0.163.0")
+        for category, thread in (("network", self.id), ("quota", None), ("timeout", None)):
+            with self.subTest(category=category):
+                with patch("parallellife.bridge.prepare", return_value=([], "")), \
+                        patch("parallellife.bridge.retry_pause") as pause:
+                    calls = []
+                    def fail(*args):
+                        calls.append(1)
+                        raise ProcessFailure(category, 1, thread)
+                    with self.assertRaises(ProcessFailure):
+                        _native_protocol(runtime, self.job, [self.ref], "Director", [], (160,90),
+                                         runner=fail, attempts=5)
+                    self.assertEqual(len(calls), 1)
+                    pause.assert_not_called()
+
+    def test_stalled_process_returns_owned_image_after_grace(self):
+        folder = self.home / "generated_images" / self.id
+        folder.mkdir(parents=True)
+        path = folder / "call_1.png"
+        script = ("import sys,time,pathlib; sys.stdin.read(); print(" +
+                  repr(self.line.decode()) + ",flush=True); from PIL import Image; Image.new('RGB',(80,60)).save(" +
+                  repr(str(path)) + "); time.sleep(20)")
+        started = time.monotonic()
+        with patch("parallellife.bridge.IMAGE_GRACE_SECONDS", .1):
+            self.assertEqual(run_process([sys.executable, "-c", script], "", self.job,
+                                         {**os.environ, "CODEX_HOME": str(self.home)}, 10), self.id)
+        self.assertLess(time.monotonic() - started, 8)
+        self.assertTrue(path.is_file())
+
+    def test_stalled_incomplete_image_does_not_trigger_grace(self):
+        folder = self.home / "generated_images" / self.id
+        folder.mkdir(parents=True)
+        path = folder / "call_1.png"
+        script = ("import sys,time,pathlib; sys.stdin.read(); print(" +
+                  repr(self.line.decode()) + ",flush=True); pathlib.Path(" +
+                  repr(str(path)) + ").write_bytes(b'not a PNG'); time.sleep(20)")
+        with patch("parallellife.bridge.IMAGE_GRACE_SECONDS", .1):
+            with self.assertRaises(ProcessFailure) as caught:
+                run_process([sys.executable, "-c", script], "", self.job,
+                            {**os.environ, "CODEX_HOME": str(self.home)}, 3)
+        self.assertEqual(caught.exception.category, "timeout")
 
     def test_timeout_and_cancel(self):
         args = [sys.executable, "-c", "import time; time.sleep(20)"]

@@ -30,11 +30,20 @@ def main():
         def fake(explicit):
             calls.append(explicit)
             return {"ok": True, "selected": {"version":"codex-cli 0.163.0","store":"auto"}}
-        with patch("parallellife.ui.diagnose", side_effect=fake), patch(
+        with patch("parallellife.ui.windows_schedule", return_value={"state":"off"}), patch("parallellife.ui.diagnose", side_effect=fake), patch(
                 "parallellife.ui.synthetic_image", side_effect=AssertionError("automatic generation forbidden")) as smoke, patch(
                 "parallellife.ui.updater.check", return_value=Update("available","Version 0.3.1 is available.",version="0.3.1",automatic=True)) as updates, patch(
                 "parallellife.ui.updater.install", side_effect=AssertionError("auto-install before idle")) as install:
             assert launch(root, checkout, check_ui=True) == 0
+            # Fresh installation is usable immediately, with no preview gate.
+            fresh = root / "fresh-install"
+            fresh_window = tk.Tk()
+            fresh_app = App(fresh_window, fresh, checkout)
+            try:
+                assert fresh_app.current_page == "settings"
+                assert str(fresh_app.generate_button.cget("state")) == "normal"
+            finally:
+                fresh_app.destroy()
             calls.clear()
             window = tk.Tk()
             app = App(window, root, checkout)
@@ -42,7 +51,8 @@ def main():
                 deadline = time.monotonic() + 4
                 while not predicate() and time.monotonic() < deadline:
                     window.update()
-                    time.sleep(.02)
+                    if not predicate():
+                        time.sleep(.02)
                 assert predicate(), "automatic sign-in status was not updated"
             try:
                 until(lambda: app.auth_report is not None)
@@ -125,13 +135,22 @@ def main():
                                               version="0.3.1", automatic=True)
                 install.side_effect = None
                 install.return_value = Update("installed", "Version 0.3.1 installed.", version="0.3.1")
-                with patch("parallellife.ui.updater.restart", side_effect=OSError("synthetic restart")) as restart:
-                    app.check_updates()
-                    until(lambda: app.update_result.state == "installed")
-                    install.assert_called_once()
-                    restart.assert_called_once_with(checkout, root)
+                app.check_updates()
+                until(lambda: app.restart_requested)
+                install.assert_called_once()
+                assert app.update_result.state == "installed"
             finally:
-                app.destroy()
+                if not app.restart_requested:
+                    app.destroy()
+            with patch("parallellife.ui._launch", return_value=True), patch("parallellife.ui.updater.restart") as restart:
+                def after_close(*args):
+                    # The next process must be able to acquire the lock.
+                    from parallellife.updater import ui_guard
+                    with ui_guard(checkout):
+                        pass
+                restart.side_effect = after_close
+                assert launch(root, checkout) == 0
+                restart.assert_called_once_with(checkout, root)
         after = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
         assert before == after, "Preview unexpectedly wrote local data"
 

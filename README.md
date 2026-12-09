@@ -2,11 +2,13 @@
 
 One Python desktop application for personalized AI wallpapers on Windows, macOS and Linux (GNOME). It uses the official installed Codex CLI and its existing ChatGPT sign-in, not an API key or a second account.
 
-**Status: Python preview.** The shared interface, gallery, authentication diagnostics and synthetic image test are available. The personal generation worker and automatic scheduling are implemented but still disabled pending native image/file isolation and local cutover acceptance. See [migration and acceptance](docs/python-migration.md). No claim of production readiness.
+**Version 0.5.0:** one Python worker for manual generation, scheduled changes and feedback. Generation is enabled by default; only the ordinary installed Codex runtime, ChatGPT sign-in and reference consent are required. The offline test matrix does not establish real generation or desktop behavior on the owner's machine.
 
 ## Run the application
 
-Install Python 3.11 or newer with Tkinter. On Linux, your distribution may package Tkinter separately (for example, python3-tk on Ubuntu). Install the official Codex CLI (0.163.0 or newer) and sign in with ChatGPT if not already signed in.
+**Windows quick setup:** download [Setup.cmd](https://raw.githubusercontent.com/Bl0ck154/ParallelLife/main/Setup.cmd) (save the file and run it). It installs Git through WinGet if necessary, clones the official repository into `%LOCALAPPDATA%/Programs/ParallelLife`, and runs the same source installer. For an existing source checkout, double-click `Install.cmd` instead. It discovers Python 3.11+ with Tkinter (or installs official Python 3.12 through WinGet if available), creates a checkout-local `.venv`, installs the requirements, adds a per-user Start menu shortcut, offers to install the official Codex CLI if no runtime is found, and opens ParallelLife. Repeat setup to repair dependencies. It does not modify existing photographs, history, Codex sign-in or scheduled tasks. The setup creates a Git clone for in-app updates; no Git commands are required. Run `Uninstall.cmd` from the application folder to remove its scheduled task and shortcut. The default installation folder is removed only if it has no local modifications or extra user files; personal data and the shared Codex installation are kept. This is a lightweight source-based installer rather than an executable bundle.
+
+For manual setup on any platform, install Python 3.11 or newer with Tkinter. On Linux, your distribution may package Tkinter separately (for example, python3-tk on Ubuntu). Install the official Codex CLI (0.163.0 or newer) and sign in with ChatGPT if not already signed in.
 
 Clone the repository with Git (an extracted archive does not support in-app updates) and, from the checkout, install the small Python dependencies once:
 
@@ -23,7 +25,7 @@ The UI reads the existing gallery and provides a full-window proportional wallpa
 
 ParallelLife automatically checks existing Codex sign-in in the background when launched and when the runtime selection changes. The main window shows the result. Codex Desktop does not need to be open. Settings offers **Retry connection** only for troubleshooting and **Copy diagnostic** for a sanitized report, not credentials.
 
-**Test image generation** is an explicit online diagnostic using a temporary synthetic reference. It may use quota. It never uses personal photos or applies wallpaper. A successful result establishes image delivery, not file isolation. Until the remaining acceptance gate is resolved, the regular Generate and schedule controls remain disabled.
+**Test image generation** is an explicit online diagnostic using a temporary synthetic reference. It may use quota. It never uses personal photos or applies wallpaper. A successful result establishes image delivery. The test is optional and is never required to enable normal generation.
 
 The same diagnostics are available from the terminal:
 
@@ -36,17 +38,17 @@ Only run the second command on your own workstation if you consent to an online 
 
 ## Data and privacy
 
-Local data remains in the existing Windows folder (%LOCALAPPDATA%/ParallelLife), or Library/Application Support/ParallelLife on macOS, or XDG_DATA_HOME/ParallelLife (normally ~/.local/share/ParallelLife) on Linux. Photos stay local until the user expressly consents to online generation. ParallelLife does not read or copy Codex credentials. Generated originals may remain in Codex's own artifact storage. The Python preview does not edit legacy data, enable scheduled tasks or submit personal photos.
+Local data remains in the existing Windows folder (%LOCALAPPDATA%/ParallelLife), or Library/Application Support/ParallelLife on macOS, or XDG_DATA_HOME/ParallelLife (normally ~/.local/share/ParallelLife) on Linux. Photos stay local until the user expressly consents to online generation. ParallelLife does not read or copy Codex credentials. Generated originals may remain in Codex's own artifact storage. All platforms use the same Python worker and existing consent contract. The official Codex permission profile is scoped to the job; ParallelLife has no separate activation or mandatory diagnostic step. Codex may report its own runtime or permission errors.
 
 ## Updating and rollback
 
-The current version is shown in the header. ParallelLife checks the official `Bl0ck154/ParallelLife` repository's `main` branch at startup and once per hour while running. Open **Updates** from the footer or Settings to check immediately, see the result and select **Update and restart**. **Automatically install available updates when idle** is enabled by default unless you explicitly turn it off; it restarts only after the Home screen has been idle and local generation/diagnostics have finished. The preference is stored in local Git configuration, not personal data.
+The current version is shown in the header. ParallelLife checks the official `Bl0ck154/ParallelLife` repository's `main` branch at startup and once per hour while running. Scheduled wallpaper runs also check for updates after generation or a due-time skip, even while the GUI is closed. The existing updater respects the same automatic-update preference and worker locks; no extra service is installed. Open **Updates** from the footer or Settings to check immediately, see the result and select **Update and restart**. **Automatically install available updates when idle** is enabled by default unless you explicitly turn it off; it restarts only after the Home screen has been idle and local generation/diagnostics have finished. The preference is stored in local Git configuration, not personal data.
 
-Updates reuse the existing Git credentials noninteractively, require a clean main checkout from the official repository, and fast-forward only to the verified commit. They do not reset local changes, overwrite ignored files or install unreviewed dependencies. Both the legacy Windows worker mutex and active Python worker lock are respected during installation. A changed requirements.txt, unsupported clone, diverged history or unavailable GitHub access requires manual intervention; see the update page for the reason. No API token is needed or collected by ParallelLife. A Git command or existing credential helper may have its own externally configured behavior.
+Updates reuse the existing Git credentials noninteractively, require a clean main checkout from the official repository, and fast-forward only to the verified commit. They do not reset local changes or overwrite ignored files. Before updating, the exact new source is checked in a temporary directory. Changed Python dependencies are prepared separately from the running interpreter, and the new UI must import successfully before the checkout advances. A failed preparation leaves the previous code and dependencies usable. The checkout selects the prepared dependency set matching its requirements and Python version. The updater and worker share the same generation lock on each platform. An unsupported clone, diverged history or unavailable GitHub access may require manual intervention; see the update page for the reason. No API token is needed or collected by ParallelLife. A Git command or existing credential helper may have its own externally configured behavior.
 
 Manual fallback: close ParallelLife, run git pull, install dependencies if changed, and start the same launcher. The version is stored in VERSION.
 
-The old Windows-only application is retained temporarily as an explicit rollback (`StartLegacy.vbs`), not the default and not the target architecture. Its existing native sandbox assertion is unresolved. Existing legacy scheduled tasks are not automatically removed by this preview; disable them in the old application before future cutover. Do not run both workers against the same data. The legacy implementation will be removed only after real acceptance and migration.
+Existing Windows installations keep their photographs, history, settings and the existing ParallelLife task. On the first UI launch after updating, the saved enabled schedule is repaired in place to launch Python. Tasks already configured through RunHidden.vbs continue calling the same Python worker until that repair. The old application and generation implementations are removed; Git retains their history.
 
 ## Architecture
 

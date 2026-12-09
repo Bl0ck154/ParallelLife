@@ -1,13 +1,10 @@
-"""Per-user scheduling plans for one Python worker; no system changes on import.
-
-Installation is deliberately not exposed by the preview launcher until the
-native generation gate and legacy-to-Python cutover are verified.
-"""
+"""Per-user scheduling plans for one Python worker."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
 import os
+import json
 import plistlib
 import re
 import subprocess
@@ -15,7 +12,6 @@ import sys
 
 from .processes import hidden_process_options, windowless_python
 
-TASK = "ParallelLifePython"
 LABEL = "io.parallellife.worker"
 SERVICE = "parallellife-worker.service"
 TIMER = "parallellife-worker.timer"
@@ -44,15 +40,13 @@ class Schedule:
                 "--mode", "scheduled", "--data-root", str(self.data_root)]
 
     @property
-    def hour_minute(self) -> tuple[int, int]:
-        return tuple(map(int, self.daily_time.split(":")))
+    def minute(self) -> int:
+        return int(self.daily_time.split(":")[1])
 
 
 def mac_agent(plan: Schedule) -> bytes:
-    hour, minute = plan.hour_minute
-    calendar = {"Minute": minute}
-    if plan.interval_hours == 24:
-        calendar["Hour"] = hour
+    # The worker owns due time; hourly triggers also retry a failed daily run.
+    calendar = {"Minute": plan.minute}
     return plistlib.dumps({
         "Label": LABEL, "ProgramArguments": plan.argv, "WorkingDirectory": str(plan.checkout),
         "RunAtLoad": True, "StartCalendarInterval": calendar,
@@ -67,8 +61,7 @@ def systemd_arg(value: str, *, expand_env: bool = True) -> str:
 
 
 def linux_units(plan: Schedule) -> dict[str, str]:
-    hour, minute = plan.hour_minute
-    calendar = f"*-*-* {hour:02}:{minute:02}:00" if plan.interval_hours == 24 else f"*-*-* *:{minute:02}:00"
+    calendar = f"*-*-* *:{plan.minute:02}:00"
     service = "\n".join((
         "# Managed by ParallelLife Python",
         "[Unit]", "Description=Generate ParallelLife wallpaper when due",
@@ -77,7 +70,7 @@ def linux_units(plan: Schedule) -> dict[str, str]:
         "[Service]", "Type=oneshot",
         "WorkingDirectory=" + systemd_arg(str(plan.checkout), expand_env=False),
         "ExecStart=" + " ".join(systemd_arg(a) for a in plan.argv),
-        "TimeoutStartSec=15min", "",
+        "TimeoutStartSec=infinity", "",
     ))
     timer = "\n".join((
         "# Managed by ParallelLife Python", "[Unit]",
@@ -90,12 +83,8 @@ def linux_units(plan: Schedule) -> dict[str, str]:
 
 
 def windows_args(plan: Schedule, enabled: bool) -> list[str]:
-    script = Path(__file__).with_name("windows_schedule.ps1")
-    powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-    return [str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned",
-            "-File", str(script), "-Action", "Enable" if enabled else "Disable",
-            "-Python", str(plan.executable), "-Checkout", str(plan.checkout),
-            "-DataRoot", str(plan.data_root), "-IntervalHours", str(plan.interval_hours),
+    return [*windows_command(plan.checkout, plan.data_root, "Enable" if enabled else "Disable"),
+            "-Python", str(plan.executable), "-IntervalHours", str(plan.interval_hours),
             "-DailyTime", plan.daily_time]
 
 
@@ -232,6 +221,39 @@ def configure_linux(plan: Schedule, enabled: bool, *, home: Path, runner=_run) -
         except Exception:
             raise ScheduleError("Systemd timer update failed and could not be fully restored.") from None
         raise ScheduleError("Systemd timer update failed.") from exc
+
+
+def windows_command(checkout: Path, data_root: Path, operation: str) -> list[str]:
+    powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    return [str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned",
+            "-File", str(checkout / "ConfigureSchedule.ps1"), "-DataRoot", str(data_root), "-Operation", operation]
+
+
+def windows_schedule(checkout: Path, data_root: Path, operation: str = "Apply", *,
+                     executable: Path, runner=subprocess.run) -> dict:
+    """One current-user Windows task, for the shared worker."""
+    args = [*windows_command(checkout, data_root, operation), "-Python", str(executable)]
+    try:
+        result = runner(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                        errors="replace", timeout=60, check=True, **hidden_process_options())
+        return {} if operation == "Apply" else json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise ScheduleError("Windows scheduler could not be inspected or configured.") from None
+
+
+def schedule_summary(report: dict) -> str:
+    state = report.get("state")
+    message = {"off": "Automatic changes are off.", "missing": "Scheduled task is missing.",
+               "stale": "Scheduled task needs repair.", "unmanaged": "A task with this name is not managed by ParallelLife.",
+               "registered": "Scheduled task is registered.", "running": "Scheduled task is running."}.get(
+                    state, "Scheduler status is unavailable.")
+    if report.get("repaired"):
+        message += " Repaired automatically."
+    if report.get("nextRun"):
+        message += " Next check: " + report["nextRun"][:16].replace("T", " ") + "."
+    if report.get("lastResult") not in (None, 0, 267011, 267009):
+        message += f" Last task result: {report['lastResult']}."
+    return message
 
 
 def configure(plan: Schedule, enabled: bool) -> None:

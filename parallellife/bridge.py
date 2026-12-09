@@ -1,4 +1,4 @@
-"""Portable native Codex bridge. Live execution remains closed pending issue #6."""
+"""Native image generation through the installed Codex CLI."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -16,7 +16,7 @@ from uuid import UUID
 from .processes import hidden_process_options
 
 from .runtime import Runtime, select_runtime
-from .activation import active
+from .images import decode
 from .state import plain
 
 
@@ -24,11 +24,49 @@ class GenerationError(Exception):
     pass
 
 
+# Fixed CLI/transport failure categories from the original #10 investigation.
+# Only diagnostics are inspected; model output is never used for classification.
+_FAILURES = {
+    "configuration": r"unexpected argument|unrecognized (?:option|argument)|unknown (?:flag|field)|error loading config|invalid (?:configuration|toml)|failed to (?:load|parse) config|undefined profile",
+    "sandbox": r"sandbox.{0,120}(?:setup|elevat|denied|failed|not supported|unavailable|permission|requires)|(?:failed|unable|cannot).{0,120}sandbox|access is denied|os error 5\b",
+    "quota": r'rate.limit|usage.limit|quota.exceeded|insufficient.quota|too many requests|(?:status|http|error)[ :="]+429\b',
+    "authentication": r'unauthorized|authentication failed|(?:status|http|error)[ :="]+401\b|not logged in',
+    "capability": r"image.generation.{0,100}(?:unavailable|unsupported|not supported|not enabled)|model.{0,100}(?:not found|not supported)|model_not_found",
+    "network": r'connection refused|connection reset|network error|service unavailable|overloaded|(?:status|http|error)[ :="]+(?:502|503|504)\b',
+}
+_FAILURE_MESSAGES = {
+    "configuration": "CLI rejected its arguments or configuration.",
+    "sandbox": "CLI reported a sandbox or access failure.",
+    "quota": "CLI reported a usage or rate limit.",
+    "authentication": "CLI reported an authentication error.",
+    "capability": "CLI reported an unavailable model or image capability.",
+    "network": "CLI reported a connection or service error.",
+    "timeout": "Codex generation timed out.",
+    "unknown": "No recognized cause was reported.",
+    "protocol": "The CLI did not provide a valid session identity.",
+}
+
+
+def failure_category(message: str) -> str:
+    return next((name for name, pattern in _FAILURES.items()
+                 if re.search(pattern, message, re.I)), "unknown")
+
+
+class ProcessFailure(GenerationError):
+    def __init__(self, category: str, exit_code: int | None, thread: str | None):
+        self.category = category
+        self.exit_code = exit_code
+        self.thread = thread
+        phase = "after session start" if thread else "before session start"
+        code = f"exit {exit_code}, " if exit_code is not None else ""
+        super().__init__(f"Codex failed ({code}{phase}). {_FAILURE_MESSAGES[category]}")
+
+    def diagnostic(self) -> dict:
+        return {"category": self.category, "exitCode": self.exit_code,
+                "sessionStarted": self.thread is not None}
+
+
 class Cancelled(GenerationError):
-    pass
-
-
-class IsolationUnverified(GenerationError):
     pass
 
 
@@ -69,7 +107,7 @@ def thread_id(line: bytes) -> str:
         raise GenerationError("Invalid native Codex thread event.") from None
 
 
-def copy_artifact(home: Path, thread: str, job: Path, started: float) -> Path:
+def artifact_path(home: Path, thread: str, started: float) -> Path:
     if str(UUID(thread)) != thread:
         raise GenerationError("Invalid native Codex thread identity.")
     folder = home / "generated_images" / thread
@@ -83,6 +121,11 @@ def copy_artifact(home: Path, thread: str, job: Path, started: float) -> Path:
     if (not image.is_file() or not re.fullmatch(r"[A-Za-z0-9_-]+\.png", image.name)
             or not 1 <= info.st_size <= 32 * 1024 * 1024 or info.st_mtime < started - 2):
         raise GenerationError("Invalid or stale native Codex image.")
+    return image
+
+
+def copy_artifact(home: Path, thread: str, job: Path, started: float) -> Path:
+    image = artifact_path(home, thread, started)
     target = job / "wallpaper.png"
     with image.open("rb") as src, target.open("xb") as dst:
         shutil.copyfileobj(src, dst)
@@ -134,8 +177,7 @@ def prepare(runtime: Runtime, job: Path, refs: list[Path], director: str,
               "required": ["concept", "imagePrompt"], "additionalProperties": False}
     with (job / "codex-schema.json").open("x", encoding="utf-8") as file:
         json.dump(schema, file)
-    # Candidate permission profile: do not activate live calls until #6 proves
-    # native image reads respect it on each supported platform.
+    # Restrict the native Codex job to its own attached reference files.
     profile = json.dumps(str(job), ensure_ascii=False)
     args = [str(runtime.executable), "exec", "--ignore-user-config", "--ignore-rules",
             "--strict-config", "-c", 'approval_policy="never"', "-c", 'web_search="disabled"',
@@ -187,69 +229,186 @@ def stop_owned(process: subprocess.Popen) -> None:
     process.wait(timeout=5)
 
 
+def bounded_lines(stream):
+    """Discard overlong records (including inline images) without buffering them."""
+    while True:
+        line = stream.readline(16385)
+        if not line:
+            return
+        if len(line) > 16384:
+            while line and not line.endswith(b"\n"):
+                line = stream.readline(16385)
+            continue
+        yield line
+
+
+IMAGE_GRACE_SECONDS = 90
+
+
 def run_process(args: list[str], prompt: str, job: Path, env: dict[str, str], timeout: int) -> str:
-    """Drain output without logging. Only the first machine-readable event is retained."""
+    """Drain both pipes; retain only verified session identity and safe failure category."""
     check_cancel(job)
     if not 1 <= timeout <= 3600:
         raise GenerationError("Invalid generation timeout.")
     started = time.monotonic()
+    started_wall = time.time()
     process = subprocess.Popen(args, cwd=job, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL, start_new_session=os.name != "nt",
+                               stderr=subprocess.PIPE, start_new_session=os.name != "nt",
                                **hidden_process_options())
-    first: list[bytes] = []
-    errors: list[bool] = []
-    def drain() -> None:
+    session = None
+    protocol_error = False
+    categories = {}
+    errors = []
+
+    def drain_output() -> None:
+        nonlocal session, protocol_error
         try:
-            first.append(process.stdout.readline(4097))
-            while process.stdout.read(65536):
-                pass
+            for line in bounded_lines(process.stdout):
+                try:
+                    event = json.loads(line)
+                    if not isinstance(event, dict):
+                        continue
+                except (ValueError, UnicodeError):
+                    continue
+                kind = event.get("type")
+                if kind == "thread.started":
+                    try:
+                        identity = thread_id(line)
+                        if session and session != identity:
+                            protocol_error = True
+                        else:
+                            session = identity
+                    except GenerationError:
+                        protocol_error = True
+                elif kind in ("error", "turn.failed") or (
+                        kind == "item.completed" and isinstance(event.get("item"), dict)
+                        and event["item"].get("type") == "error"):
+                    category = failure_category(line.decode("utf-8", errors="replace"))
+                    if category != "unknown":
+                        categories["event"] = category
         except OSError:
             errors.append(True)
+
+    def drain_error() -> None:
+        try:
+            for line in bounded_lines(process.stderr):
+                category = failure_category(line.decode("utf-8", errors="replace"))
+                if category != "unknown":
+                    categories["stderr"] = category
+        except OSError:
+            errors.append(True)
+
     def feed() -> None:
         try:
             with process.stdin:
                 process.stdin.write(prompt.encode("utf-8"))
         except OSError:
             errors.append(True)
-    threads = [threading.Thread(target=target, daemon=True) for target in (drain, feed)]
+
+    threads = [threading.Thread(target=target, daemon=True)
+               for target in (drain_output, drain_error, feed)]
     for thread in threads:
         thread.start()
     try:
+        last_probe = 0.0
+        observed = None
+        stable_since = None
         while process.poll() is None or any(t.is_alive() for t in threads):
             check_cancel(job)
-            if time.monotonic() - started >= timeout:
-                raise GenerationError("Codex generation timed out.")
+            now = time.monotonic()
+            if session and not protocol_error and env.get("CODEX_HOME") and now - last_probe >= 1:
+                last_probe = now
+                try:
+                    path = artifact_path(Path(env["CODEX_HOME"]), session, started_wall)
+                    info = path.stat()
+                    current = (session, path.name, info.st_size, info.st_mtime_ns)
+                    if current != observed:
+                        observed, stable_since = current, now
+                    elif now - stable_since >= IMAGE_GRACE_SECONDS:
+                        # A stable byte count alone does not prove a complete PNG.
+                        with decode(path):
+                            pass
+                        # Codex already saved a decodable image; stop waiting
+                        # for the stalled final message.
+                        return session
+                except (OSError, ValueError, GenerationError):
+                    observed = stable_since = None
+            if now - started >= timeout:
+                raise ProcessFailure("timeout", process.poll(), None if protocol_error else session)
             time.sleep(.05)
-        if process.returncode or errors or not first:
-            raise GenerationError("Codex could not complete generation.")
+        if protocol_error:
+            raise ProcessFailure("protocol", process.returncode, None)
+        if process.returncode or errors or not session:
+            category = categories.get("event") or categories.get("stderr") or (
+                "protocol" if not session and process.returncode == 0 else "unknown")
+            raise ProcessFailure(category, process.returncode, session)
         check_cancel(job)
-        return thread_id(first[0])
+        return session
     finally:
         if process.poll() is None or any(t.is_alive() for t in threads):
             stop_owned(process)
         for t in threads:
             t.join(timeout=1)
-        if not threads[0].is_alive():
-            process.stdout.close()
+        for stream, thread in zip((process.stdout, process.stderr), threads):
+            if not thread.is_alive():
+                stream.close()
+
+
+def completed_result(runtime: Runtime, job: Path, thread: str, started: float) -> Result:
+    image = copy_artifact(runtime.codex_home, thread, job, started)
+    # Independently validate the raster before treating the attempt as complete.
+    with decode(image):
+        pass
+    # A missing or malformed final description must not discard an owned image.
+    try:
+        return read_result(job, image)
+    except (OSError, ValueError, GenerationError):
+        return Result(image, "ParallelLife wallpaper (Codex did not return a valid description).", None)
+
+
+def retry_pause(job: Path, seconds: int) -> None:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        check_cancel(job)
+        time.sleep(min(.25, max(0, deadline - time.monotonic())))
 
 
 def _native_protocol(runtime: Runtime, job: Path, refs: list[Path], director: str,
-                     recent: list[dict], size: tuple[int, int], *, runner, timeout: int = 600) -> Result:
-    """Connect the protocol stages; exercised only with a synthetic runner for now."""
+                     recent: list[dict], size: tuple[int, int], *, runner, timeout: int = 600,
+                     attempts: int = 1) -> Result:
+    """One session per attempt; recover owned artifacts before considering a retry."""
     args, prompt = prepare(runtime, job, refs, director, recent, size)
-    started = time.time()
-    thread = runner(args, prompt, job, runtime.environment(), timeout)
-    check_cancel(job)
-    image = copy_artifact(runtime.codex_home, thread, job, started)
-    return read_result(job, image)
+    for attempt in range(1, attempts + 1):
+        check_cancel(job)
+        started = time.time()
+        try:
+            thread = runner(args, prompt, job, runtime.environment(), timeout)
+        except ProcessFailure as exc:
+            check_cancel(job)
+            if exc.thread:
+                # A session was started: never submit it again within this
+                # invocation. Recover the exact session's output if available.
+                try:
+                    return completed_result(runtime, job, exc.thread, started)
+                except (OSError, ValueError, GenerationError):
+                    raise exc from None
+            # Only a reported transport failure before session start is
+            # retryable. Quota, auth, config, timeout and ambiguous failures
+            # are surfaced rather than repeatedly submitting work.
+            if (exc.category != "network" or attempt == attempts
+                    or (job / "result.json").exists()):
+                raise
+            retry_pause(job, min(60, 15 * attempt))
+            continue
+        check_cancel(job)
+        return completed_result(runtime, job, thread, started)
 
 
 def generate(job: Path, refs: list[Path], director: str, recent: list[dict],
              size: tuple[int, int], codex_path: str) -> Result:
-    # Not a user-configurable bypass: live native image sandbox acceptance #6
-    # is unresolved. The worker and protocol are tested with synthetic bridges.
+    # The normal invocation uses the restricted Codex permission profile
+    # configured by prepare(). Runtime errors are reported by the CLI itself.
     check_cancel(job)
-    if not active():
-        raise IsolationUnverified("Native Codex image isolation is not yet verified. No photos were submitted.")
     runtime = select_runtime(cwd=job, explicit=codex_path)
-    return _native_protocol(runtime, job, refs, director, recent, size, runner=run_process)
+    return _native_protocol(runtime, job, refs, director, recent, size, runner=run_process,
+                            timeout=360, attempts=5)

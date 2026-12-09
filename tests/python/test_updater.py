@@ -1,6 +1,7 @@
 """Real, local Git fixture tests; no network or private repository credentials."""
 from pathlib import Path
 import shutil
+import subprocess
 import os
 import threading
 import tempfile
@@ -23,6 +24,12 @@ class UpdaterTest(unittest.TestCase):
         updater.git(self.remote, "init", "-b", "main")
         updater.git(self.remote, "config", "user.name", "Fixture")
         updater.git(self.remote, "config", "user.email", "fixture@example.invalid")
+        (self.remote / ".gitignore").write_text("/.parallellife-ui.lock\n/.dependencies/\n")
+        package = self.remote / "parallellife"
+        package.mkdir()
+        (package / "__init__.py").write_text("")
+        (package / "ui.py").write_text("value = 1\n")
+        (self.remote / "tkinter.py").write_text("# Synthetic Tk import for offline fixture.\n")
         (self.remote / "VERSION").write_text("0.3.0\n")
         (self.remote / "requirements.txt").write_text("Pillow\n")
         self.commit("initial")
@@ -76,9 +83,17 @@ class UpdaterTest(unittest.TestCase):
         (self.remote / "requirements.txt").write_text("Pillow\nnew-fixture-package\n")
         self.advance()
         result = updater.check(self.clone, self.run)
-        self.assertEqual(result.state, "dependencies")
+        self.assertEqual(result.state, "available")
+        self.assertTrue(result.dependencies_changed)
         self.assertTrue(result.automatic)
-        self.assertEqual(updater.install(self.clone, result, self.run).state, "unavailable")
+        with patch("parallellife.updater.dependencies.prepare",
+                   side_effect=subprocess.CalledProcessError(1, ["pip"])):
+            self.assertEqual(updater.install(self.clone, result, self.run).state, "unavailable")
+        self.assertEqual((self.clone / "VERSION").read_text().strip(), "0.3.0")
+        with patch("parallellife.updater.dependencies.prepare") as prepare:
+            self.assertEqual(updater.install(self.clone, result, self.run).state, "installed")
+            prepare.assert_called_once()
+        self.assertEqual((self.clone / "VERSION").read_text().strip(), "0.3.1")
         updater.set_auto(self.clone, False, self.run)
         self.assertFalse(updater.auto_preference(self.clone))
 
@@ -99,23 +114,24 @@ class UpdaterTest(unittest.TestCase):
         self.advance()
         result = updater.check(self.clone, self.run)
         @contextmanager
-        def busy():
-            raise updater.UpdateError("Wallpaper generation is active.")
+        def busy(*args):
+            raise updater.Busy()
             yield
-        with patch("parallellife.updater.legacy_worker_guard", busy):
+        with patch("parallellife.worker.worker_lock", busy):
             install = updater.install(self.clone, result, self.run, data_root=self.root / "data")
         self.assertIn("generation is active", install.message)
         self.assertEqual((self.clone / "VERSION").read_text().strip(), "0.3.0")
         self.assertFalse((self.root / "data").exists())
 
-    @unittest.skipUnless(os.name == "nt", "Windows legacy mutex")
-    def test_real_legacy_worker_mutex_is_exclusive(self):
+    @unittest.skipUnless(os.name == "nt", "Windows worker mutex")
+    def test_real_windows_worker_mutex_is_exclusive(self):
+        from parallellife.worker import worker_lock
         entered = threading.Event()
         release = threading.Event()
         errors = []
         def owner():
             try:
-                with updater.legacy_worker_guard():
+                with worker_lock(self.root / "data"):
                     entered.set()
                     release.wait(10)
             except Exception as exc:
@@ -126,8 +142,8 @@ class UpdaterTest(unittest.TestCase):
         try:
             self.assertTrue(entered.wait(5))
             self.assertFalse(errors)
-            with self.assertRaisesRegex(updater.UpdateError, "generation is active"):
-                with updater.legacy_worker_guard():
+            with self.assertRaises(updater.Busy):
+                with worker_lock(self.root / "data"):
                     self.fail("Legacy worker mutex was not exclusive")
         finally:
             release.set()
@@ -147,6 +163,33 @@ class UpdaterTest(unittest.TestCase):
         self.assertEqual(result.state, "available")
         self.assertEqual(updater.install(self.clone, result, self.run).state, "unavailable")
         self.assertEqual((self.clone / "private.txt").read_text(), "local personal data")
+
+    def test_unattended_installs_only_when_ui_closed(self):
+        self.advance()
+        with updater.ui_guard(self.clone):
+            result = updater.unattended(self.clone, self.root / "data", self.run)
+        self.assertEqual(result.state, "skipped")
+        self.assertEqual((self.clone / "VERSION").read_text().strip(), "0.3.0")
+        result = updater.unattended(self.clone, self.root / "data", self.run)
+        self.assertEqual(result.state, "installed")
+        self.assertEqual((self.clone / "VERSION").read_text().strip(), "0.3.1")
+
+    def test_unattended_respects_opt_out(self):
+        self.advance()
+        updater.set_auto(self.clone, False, self.run)
+        result = updater.unattended(self.clone, self.root / "data", self.run)
+        self.assertEqual(result.state, "skipped")
+        self.assertEqual((self.clone / "VERSION").read_text().strip(), "0.3.0")
+
+    def test_broken_target_never_advances_head(self):
+        (self.remote / "parallellife" / "ui.py").write_text("raise ImportError('broken target')\n")
+        self.advance()
+        expected = updater.check(self.clone, self.run)
+        result = updater.install(self.clone, expected, self.run)
+        self.assertEqual(result.state, "unavailable")
+        self.assertIn("current version was kept", result.message)
+        self.assertEqual(updater.git(self.clone, "rev-parse", "HEAD"), expected.current)
+        self.assertEqual((self.clone / "parallellife" / "ui.py").read_text(), "value = 1\n")
 
     def test_detached_or_other_branch_and_no_clone(self):
         updater.git(self.clone, "checkout", "-b", "experiment")
