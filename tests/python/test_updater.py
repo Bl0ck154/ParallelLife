@@ -210,5 +210,19 @@ class UpdaterTest(unittest.TestCase):
         self.assertIn("not a Git clone", updater.check(self.root, self.run).message)
 
 
+class GitExecutableTest(unittest.TestCase):
+    def test_falls_back_to_the_git_setup_installs_per_user(self):
+        with tempfile.TemporaryDirectory() as temp:
+            bundled = Path(temp) / "Programs" / "Git" / "cmd" / "git.exe"
+            bundled.parent.mkdir(parents=True)
+            bundled.write_bytes(b"")
+            with patch.object(updater.shutil, "which", return_value=None),                     patch.dict(os.environ, {"LOCALAPPDATA": temp}):
+                self.assertEqual(updater.git_executable(), str(bundled))
+                bundled.unlink()
+                self.assertIsNone(updater.git_executable())
+            with patch.object(updater.shutil, "which", return_value="C:/git/git.exe"):
+                self.assertEqual(updater.git_executable(), "C:/git/git.exe")
+
+
 if __name__ == "__main__":
     unittest.main()
