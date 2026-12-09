@@ -80,6 +80,34 @@ def _windows_appx_roots(env: Mapping[str, str]) -> list[Path]:
         return []
 
 
+_SHIM_TARGET = re.compile(r"""([^"'\s]*?node_modules[\\/]@openai[\\/]codex)[\\/]""", re.IGNORECASE)
+_SHIM_BASE = re.compile(r"^(?:%~?dp0%?|\$\{?basedir\}?|\$PSScriptRoot)[\\/]*", re.IGNORECASE)
+
+
+def _shim_packages(directory: Path) -> list[Path]:
+    """Locate the @openai/codex package folders referenced by a Node package-manager shim.
+
+    Only the shim's text is read, to find a path that is then probed like any other
+    candidate; nothing is executed and no credentials are involved."""
+    found: list[Path] = []
+    for shim in ("codex.cmd", "codex.ps1", "codex"):
+        path = directory / shim
+        try:
+            if not path.is_file() or path.stat().st_size > 65536:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        # npm and nvm-windows keep node_modules next to the shim.
+        found.append(directory / "node_modules" / "@openai" / "codex")
+        for match in _SHIM_TARGET.finditer(text):
+            relative = _SHIM_BASE.sub("", match.group(1)).replace("\\", "/")
+            package = Path(os.path.normpath(relative if Path(relative).is_absolute() else directory / relative))
+            if package.is_absolute() and package not in found:
+                found.append(package)
+    return found
+
+
 def candidates(explicit: str = "", *, environ: Mapping[str, str] | None = None,
                home: Path | None = None, system: str | None = None) -> list[Path]:
     env = os.environ if environ is None else environ
@@ -120,10 +148,17 @@ def candidates(explicit: str = "", *, environ: Mapping[str, str] | None = None,
         suffix = "arm64" if arch == "ARM64" else "x64"
         target = "aarch64-pc-windows-msvc" if suffix == "arm64" else "x86_64-pc-windows-msvc"
         package = f"codex-win32-{suffix}"
-        for base in (npm / "node_modules" / "@openai" / package,
-                     npm / "node_modules" / "@openai" / "codex" / "node_modules" / "@openai" / package,
-                     npm / "node_modules" / "@openai" / "codex"):
-            paths.append(base / "vendor" / target / "bin" / name)
+        # The default npm prefix, then every package a PATH shim points to (nvm-windows,
+        # pnpm, a custom npm prefix): those install only a codex.cmd shim, not codex.exe.
+        packages = [npm / "node_modules" / "@openai" / "codex"]
+        for directory in env.get("PATH", "").split(os.pathsep):
+            if directory and Path(directory).is_absolute():
+                packages.extend(_shim_packages(Path(directory)))
+        for codex in packages:
+            for base in (codex.parent / package,
+                         codex / "node_modules" / "@openai" / package,
+                         codex):
+                paths.append(base / "vendor" / target / "bin" / name)
     elif system == "Darwin":
         paths.extend(p / app / "Contents" / "Resources" / name
                      for p in (Path("/Applications"), home / "Applications")
