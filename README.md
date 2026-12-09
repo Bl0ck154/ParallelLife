@@ -6,7 +6,9 @@ One Python desktop application for personalized AI wallpapers on Windows, macOS 
 
 ## Run the application
 
-Install Python 3.11 or newer with Tkinter. On Linux, your distribution may package Tkinter separately (for example, python3-tk on Ubuntu). Install the official Codex CLI (0.163.0 or newer) and sign in with ChatGPT if not already signed in.
+**Windows quick setup:** clone the official repository into a folder you intend to keep, then double-click `Install.cmd`. It discovers Python 3.11+ with Tkinter (or installs official Python 3.12 through WinGet if available), creates a checkout-local `.venv`, installs the requirements, adds a per-user Start menu shortcut, and opens ParallelLife. Repeat setup to repair dependencies. It does not modify existing photographs, history, Codex sign-in or scheduled tasks. A Git clone is still required for in-app updates; this is a source installer, not yet a standalone release package.
+
+For manual setup on any platform, install Python 3.11 or newer with Tkinter. On Linux, your distribution may package Tkinter separately (for example, python3-tk on Ubuntu). Install the official Codex CLI (0.163.0 or newer) and sign in with ChatGPT if not already signed in.
 
 Clone the repository with Git (an extracted archive does not support in-app updates) and, from the checkout, install the small Python dependencies once:
 
