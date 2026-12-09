@@ -39,6 +39,26 @@ def history_signatures(archive: Path, records: list[dict]) -> list[dict[str, flo
     return result
 
 
+def recent_context(records: list[dict], limit: int = 30, prompts: int = 4) -> list[dict]:
+    """History for the model: captions, feedback and the look each image already used.
+
+    Captions deliberately avoid style words, so without this the model cannot see that
+    yesterday's image was, say, a warm screen print. Records made before styles were
+    reported fall back to their image prompt, for the newest few only."""
+    result = []
+    for index, record in enumerate(records[:limit]):
+        entry = {key: record.get(key) for key in ("concept", "favorite", "rating")}
+        generation = record.get("generation")
+        generation = generation if isinstance(generation, dict) else {}
+        style, prompt = generation.get("style"), generation.get("reportedImagePrompt")
+        if isinstance(style, str) and style.strip():
+            entry["style"] = style.strip()
+        elif index < prompts and isinstance(prompt, str) and prompt.strip():
+            entry["imagePrompt"] = prompt.strip()[:1600]
+        result.append(entry)
+    return result
+
+
 def guidance(recent: list[dict[str, float]], *, rng=None) -> dict:
     """Continuous exploratory controls, biased away from the latest visual cluster."""
     rng = rng or random.SystemRandom()

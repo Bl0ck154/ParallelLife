@@ -70,6 +70,18 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(self.invoke(mode="feedback", feedback_id=self.job, rating="like"), 0)
         self.assertEqual(history_at(self.root)[0]["rating"], "like")
 
+    def test_reported_style_is_stored_and_shown_to_the_next_generation(self):
+        look = "Hand-pulled screen print, warm pastels, high oblique view"
+        def styled(*args):
+            result = self.fake(*args)
+            return Result(result.image, result.concept, result.image_prompt, look)
+        self.assertEqual(self.invoke(generate=styled), 0)
+        self.assertEqual(history_at(self.root)[0]["generation"]["style"], look)
+        self.assertEqual(self.invoke(job_id=str(uuid4())), 0)
+        recent = self.calls[-1][1]
+        self.assertEqual(recent[0]["style"], look)
+        self.assertEqual(recent[0]["concept"], "Fresh concept")
+
     def test_changed_consent_no_call(self):
         Image.new("RGB", (80, 60), "green").save(self.reference)
         self.assertEqual(self.invoke(), 1)
@@ -279,6 +291,28 @@ class BridgeTest(unittest.TestCase):
         (folder / "call_2.png").write_bytes(b"duplicate")
         with self.assertRaises(GenerationError):
             copy_artifact(self.home, self.id, self.job, time.time())
+
+    def test_reported_style_is_optional_and_sanitized(self):
+        image = self.job / "wallpaper.png"
+        image.write_bytes(b"synthetic")
+        def read(text):
+            (self.job / "result.json").write_text(text)
+            return read_result(self.job, image).style
+        self.assertIsNone(read('{"concept":"C","imagePrompt":null}'))
+        self.assertIsNone(read('{"concept":"C","imagePrompt":null,"style":null}'))
+        self.assertEqual(read('{"concept":"C","imagePrompt":null,"style":"  Ink wash, cool grey  "}'), "Ink wash, cool grey")
+        self.assertIsNone(read('{"concept":"C","imagePrompt":null,"style":"' + "x" * 301 + '"}'))
+        self.assertIsNone(read('{"concept":"C","imagePrompt":null,"style":"two\\nlines"}'))
+        with self.assertRaises(GenerationError):
+            read('{"concept":"C","imagePrompt":null,"style":"ok","extra":1}')
+
+    def test_prompt_and_schema_request_a_style(self):
+        runtime = Runtime(Path(sys.executable), self.home, "file", "codex-cli 0.163.0")
+        args, prompt = prepare(runtime, self.job, [self.ref], "Director", [], (160, 90))
+        schema = json.loads((self.job / "codex-schema.json").read_text())
+        self.assertIn("style", schema["required"])
+        self.assertIn("style", schema["properties"])
+        self.assertIn("Also return style", prompt)
 
     def test_subprocess_unicode_and_output_drain(self):
         script = ("import sys; data=sys.stdin.read(); assert data == 'hello \\u0416'; "

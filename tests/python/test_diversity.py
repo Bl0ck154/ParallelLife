@@ -5,7 +5,7 @@ import unittest
 
 from PIL import Image
 
-from parallellife.diversity import guidance, history_signatures
+from parallellife.diversity import guidance, history_signatures, recent_context
 
 
 class VisualDiversityTest(unittest.TestCase):
@@ -41,6 +41,32 @@ class VisualDiversityTest(unittest.TestCase):
         self.assertGreater(len({x["horizontalEmphasis"] for x in results}),10)
         with tempfile.TemporaryDirectory() as temp:
             self.assertEqual(history_signatures(Path(temp).resolve(), [{"imageFile":"../outside.png"}]), [])
+
+
+class RecentContextTest(unittest.TestCase):
+    def record(self, concept, **generation):
+        return {"concept": concept, "favorite": False, "rating": None,
+                **({"generation": generation} if generation is not None else {})}
+
+    def test_reported_style_travels_with_each_caption(self):
+        records = [self.record(f"Scene {i}", style=f"Style {i}", reportedImagePrompt="long prompt") for i in range(6)]
+        result = recent_context(records)
+        self.assertEqual([r["style"] for r in result], [f"Style {i}" for i in range(6)])
+        self.assertTrue(all("imagePrompt" not in r for r in result))
+        self.assertEqual(set(result[0]), {"concept", "favorite", "rating", "style"})
+
+    def test_legacy_records_fall_back_to_prompt_for_newest_few_only(self):
+        records = [self.record(f"Scene {i}", reportedImagePrompt="x" * 2000) for i in range(6)]
+        result = recent_context(records)
+        self.assertEqual([len(r.get("imagePrompt", "")) for r in result], [1600] * 4 + [0, 0])
+        self.assertTrue(all("style" not in r for r in result))
+
+    def test_records_without_generation_data_and_limit(self):
+        records = [{"concept": f"Scene {i}", "favorite": True, "rating": "like"} for i in range(40)]
+        records[1]["generation"] = "unexpected"
+        result = recent_context(records)
+        self.assertEqual(len(result), 30)
+        self.assertEqual(result[1], {"concept": "Scene 1", "favorite": True, "rating": "like"})
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ from .bridge import Cancelled, GenerationError, ProcessFailure, Result, check_ca
 from .creative import direction
 from .runtime import RuntimeError as CodexRuntimeError
 from .images import decode
-from .diversity import guidance, history_signatures, signature
+from .diversity import guidance, history_signatures, recent_context, signature
 from .state import consent_matches, due, plain, read_settings, timestamp
 
 
@@ -274,7 +274,7 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
         creative = direction(director, datetime.now().date(), prior)
         visual = guidance(observations[:4])
         creative["text"] += "\n\n" + visual["text"]
-        recent = [{k: r.get(k) for k in ("concept", "favorite", "rating")} for r in context[:30]]
+        recent = recent_context(context)
         stage = "generation"
         started = time.monotonic()
         result = generate(job, refs, creative["text"], recent, size, settings["codexPath"])
@@ -300,7 +300,8 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
                                  "visualObserved": visual_observed,
                                  "directorPrompt": creative["text"],
                                  "directorVersion": hashlib.sha256(director.encode()).hexdigest(),
-                                 "reportedImagePrompt": result.image_prompt, "generationSeconds": duration,
+                                 "reportedImagePrompt": result.image_prompt, "style": result.style,
+                                 "generationSeconds": duration,
                                  "referenceCount": len(refs), "displayWidth": size[0], "displayHeight": size[1]}}
         stage = "prepared image persistence"
         directory(queue)
