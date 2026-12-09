@@ -38,7 +38,7 @@ Only run the second command on your own workstation if you consent to an online 
 
 ## Data and privacy
 
-Local data remains in the existing Windows folder (%LOCALAPPDATA%/ParallelLife), or Library/Application Support/ParallelLife on macOS, or XDG_DATA_HOME/ParallelLife (normally ~/.local/share/ParallelLife) on Linux. Photos stay local until the user expressly consents to online generation. ParallelLife does not read or copy Codex credentials. Generated originals may remain in Codex's own artifact storage. All platforms use the same Python worker and existing consent contract. The official Codex permission profile is scoped to the job; ParallelLife has no separate activation or mandatory diagnostic step. Codex may report its own runtime or permission errors.
+Local data remains in the existing Windows folder (%LOCALAPPDATA%/ParallelLife), or Library/Application Support/ParallelLife on macOS, or XDG_DATA_HOME/ParallelLife (normally ~/.local/share/ParallelLife) on Linux. Photos stay local until the user expressly consents to online generation. ParallelLife does not read or copy Codex credentials. Generated originals may remain in Codex's own artifact storage. All platforms use the same Python worker and existing consent contract. Codex uses its standard read-only sandbox; ParallelLife has no separate activation or mandatory diagnostic step. Codex may report its own runtime or permission errors.
 
 ## Updating and rollback
 

@@ -4,7 +4,7 @@ Generate personalized wallpaper using one to five local reference photos through
 
 One Python application (Tkinter/Pillow) owns UI, runtime discovery, native image protocol, generation, prepared images, history, feedback, scheduling decisions and updates. Native OS adapters apply wallpaper and register user-level tasks. Windows uses the existing ParallelLife task; macOS LaunchAgent and GNOME systemd user timer call the same worker.
 
-Keep consent, local data and existing history compatible. No generated commands are executed; use the official CLI's scoped permissions. Only explicitly selected and consented staged reference photos are supplied. No credential reads. A valid completed image is never discarded just because the final description is missing; preserve recoverable results and retry only bounded temporary failures.
+Keep consent, local data and existing history compatible. No generated commands are executed; use the official CLI's standard sandbox. Only explicitly selected and consented staged reference photos are supplied. No credential reads. A valid completed image is never discarded just because the final description is missing; preserve recoverable results and retry only bounded temporary failures.
 
 Install without manual Git commands on Windows using Setup.cmd; reuse the current Python environment and existing Codex sign-in. Automatic updates use the same Git updater whether the window is open or closed. No unrelated code, new feature flags or legacy implementations.
 
