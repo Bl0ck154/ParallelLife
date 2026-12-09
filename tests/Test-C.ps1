@@ -105,7 +105,7 @@ try {
     }
     function New-ScheduledTaskAction {
         param($Execute, $Argument, $WorkingDirectory)
-        [pscustomobject]@{ Execute = $Execute; Argument = $Argument; WorkingDirectory = $WorkingDirectory }
+        [pscustomobject]@{ Execute = $Execute; Argument = $Argument; Arguments = $Argument; WorkingDirectory = $WorkingDirectory }
     }
     function New-ScheduledTaskTrigger {
         param([switch]$Daily, [switch]$Once, [switch]$AtLogOn, $At, $User, $RepetitionInterval)
@@ -195,6 +195,36 @@ try {
     $params.Enabled = $false
     Assert-Throws { Set-ParallelSchedule @params } 'another Windows user'
     Assert-True ($script:Registered -eq 6 -and $script:Removed -eq 1) 'foreign task not changed'
+
+    # The same action factory drives registration and drift inspection.
+    function Get-ScheduledTaskInfo {
+        [CmdletBinding()]param($TaskName, $TaskPath)
+        [pscustomobject]@{ NextRunTime = [DateTime]::Now.AddHours(1); LastTaskResult = 0 }
+    }
+    $params.Enabled = $true
+    $params.IntervalHours = 24
+    $script:FakeTasks = @()
+    Assert-True ((Get-ParallelScheduleStatus @params).state -eq 'missing') 'missing task detected'
+    $expectedAction = Get-ParallelScheduleAction -DataRoot $data -WorkerPath $worker
+    $task = [pscustomobject]@{
+        TaskName = 'ParallelLife'; TaskPath = '\'; Principal = [pscustomobject]@{ UserId = $script:Sid }
+        Description = 'Generate a ParallelLife desktop wallpaper when due.'
+        State = 'Ready'; Actions = @($expectedAction)
+        Triggers = @(
+            [pscustomobject]@{ Repetition = [pscustomobject]@{ Interval = 'PT1H' }; Enabled = $true; StartBoundary = '2026-01-01T09:05:00'; CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskTimeTrigger' } },
+            [pscustomobject]@{ Repetition = $null; Enabled = $true; UserId = $script:Sid; CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskLogonTrigger' } }
+        )
+        Settings = [pscustomobject]@{ StartWhenAvailable = $true; MultipleInstances = 'IgnoreNew'; WakeToRun = $false }
+    }
+    $script:FakeTasks = @($task)
+    Assert-True ((Get-ParallelScheduleStatus @params).state -eq 'registered') 'actual matching task detected'
+    $task.State = 'Disabled'
+    Assert-True ((Get-ParallelScheduleStatus @params).state -eq 'stale') 'disabled task detected'
+    $task.State = 'Ready'
+    $task.Actions[0].Arguments = 'outdated paths'
+    Assert-True ((Get-ParallelScheduleStatus @params).state -eq 'stale') 'outdated task action detected'
+    $task.Description = 'Other application'
+    Assert-True ((Get-ParallelScheduleStatus @params).state -eq 'unmanaged') 'unmanaged task never repaired'
 
     Write-Output "C mock tests PASS ($script:Assertions assertions). No desktop/task changes."
 } finally {

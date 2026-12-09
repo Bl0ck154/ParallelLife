@@ -1,4 +1,6 @@
 import os
+import subprocess
+from unittest.mock import Mock
 from pathlib import Path
 import plistlib
 import sys
@@ -7,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from parallellife.schedule import (LABEL, SERVICE, TIMER, Schedule, ScheduleError, configure_linux,
-                                   configure_mac, linux_units, mac_agent, windows_args)
+                                   configure_mac, linux_units, mac_agent, windows_args, legacy_schedule, schedule_summary)
 
 
 class ScheduleTest(unittest.TestCase):
@@ -36,6 +38,19 @@ class ScheduleTest(unittest.TestCase):
         hourly = Schedule(self.plan.executable, self.plan.checkout, self.plan.data_root, 6, "09:15")
         self.assertEqual(plistlib.loads(mac_agent(hourly))["StartCalendarInterval"], {"Minute":15})
         self.assertIn("OnCalendar=*-*-* *:15:00", linux_units(hourly)[TIMER])
+
+    def test_windows_inspection_and_summary(self):
+        runner = Mock(return_value=subprocess.CompletedProcess([], 0,
+            '{"state":"registered","repaired":true,"nextRun":"2026-12-09T09:15:00","lastResult":0}', ""))
+        result = legacy_schedule(self.plan.checkout, self.plan.data_root, "Reconcile", runner=runner)
+        args = runner.call_args.args[0]
+        self.assertIn("Reconcile", args)
+        self.assertIn(str(self.plan.data_root), args)
+        self.assertIn("Repaired automatically", schedule_summary(result))
+        self.assertIn("Next check: 2026-12-09 09:15", schedule_summary(result))
+        runner.side_effect = subprocess.CalledProcessError(1, args)
+        with self.assertRaises(ScheduleError):
+            legacy_schedule(self.plan.checkout, self.plan.data_root, "Inspect", runner=runner)
 
     def test_invalid_schedule(self):
         for interval, clock in [(3,"09:00"), (24,"24:00"), (24,"9:00")]:

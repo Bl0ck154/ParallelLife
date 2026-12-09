@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import os
+import json
 import plistlib
 import re
 import subprocess
@@ -232,6 +233,35 @@ def configure_linux(plan: Schedule, enabled: bool, *, home: Path, runner=_run) -
         except Exception:
             raise ScheduleError("Systemd timer update failed and could not be fully restored.") from None
         raise ScheduleError("Systemd timer update failed.") from exc
+
+
+def legacy_schedule(checkout: Path, data_root: Path, operation: str = "Apply", *, runner=subprocess.run) -> dict:
+    """One Windows adapter for apply, inspection and repair of the current task."""
+    script = checkout / "ConfigureSchedule.ps1"
+    powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    try:
+        result = runner([str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned",
+                         "-File", str(script), "-DataRoot", str(data_root), "-Operation", operation],
+                        stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                        errors="replace", timeout=60, check=True, **hidden_process_options())
+        return {} if operation == "Apply" else json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise ScheduleError("Windows scheduler could not be inspected or configured.") from None
+
+
+def schedule_summary(report: dict) -> str:
+    state = report.get("state")
+    message = {"off": "Automatic changes are off.", "missing": "Scheduled task is missing.",
+               "stale": "Scheduled task needs repair.", "unmanaged": "A task with this name is not managed by ParallelLife.",
+               "registered": "Scheduled task is registered.", "running": "Scheduled task is running."}.get(
+                    state, "Scheduler status is unavailable.")
+    if report.get("repaired"):
+        message += " Repaired automatically."
+    if report.get("nextRun"):
+        message += " Next check: " + report["nextRun"][:16].replace("T", " ") + "."
+    if report.get("lastResult") not in (None, 0, 267011, 267009):
+        message += f" Last task result: {report['lastResult']}."
+    return message
 
 
 def configure(plan: Schedule, enabled: bool) -> None:

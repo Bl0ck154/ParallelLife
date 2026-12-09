@@ -30,7 +30,7 @@ def main():
         def fake(explicit):
             calls.append(explicit)
             return {"ok": True, "selected": {"version":"codex-cli 0.163.0","store":"auto"}}
-        with patch("parallellife.ui.diagnose", side_effect=fake), patch(
+        with patch("parallellife.ui.legacy_schedule", return_value={"state":"off"}), patch("parallellife.ui.diagnose", side_effect=fake), patch(
                 "parallellife.ui.synthetic_image", side_effect=AssertionError("automatic generation forbidden")) as smoke, patch(
                 "parallellife.ui.updater.check", return_value=Update("available","Version 0.3.1 is available.",version="0.3.1",automatic=True)) as updates, patch(
                 "parallellife.ui.updater.install", side_effect=AssertionError("auto-install before idle")) as install:
