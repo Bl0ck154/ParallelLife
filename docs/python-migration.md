@@ -24,7 +24,7 @@ Run `python -m parallellife check-codex` on an owner's workstation to test the i
 
 ## Package 4 — scheduling adapters (stacked PR)
 
-All native schedulers call the same `python -m parallellife worker` entrypoint and use the shared due check to avoid backlog. The Windows adapter uses Task Scheduler as the current interactive user and refuses to coexist with the old ParallelLife task. macOS uses a user LaunchAgent; GNOME Linux uses systemd user units bound to the graphical session. The installation helpers refuse unmanaged entries and attempt rollback on failure. Daily schedules use local clock time; other intervals have hourly due checks. These are currently adapter implementations tested with synthetic commands; the worker entrypoint and scheduler activation remain closed until the live and legacy cutover gates pass. No actual tasks are installed by tests.
+All native schedulers call the same `python -m parallellife worker` entrypoint and use the shared due check to avoid backlog. The Windows adapter uses Task Scheduler as the current interactive user and refuses to coexist with the old ParallelLife task. macOS uses a user LaunchAgent; GNOME Linux uses systemd user units bound to the graphical session. The installation helpers refuse unmanaged entries and attempt rollback on failure. All intervals use hourly checks with the worker owning due time (local clock for daily schedules), so a failed daily generation is retried rather than waiting until tomorrow. These are currently adapter implementations tested with synthetic commands; the worker entrypoint and scheduler activation remain closed until the live and legacy cutover gates pass. No actual tasks are installed by tests.
 
 ## Package 5 — one Tkinter interface (stacked PR)
 

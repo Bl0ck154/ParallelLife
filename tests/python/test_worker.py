@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from uuid import uuid4
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -115,6 +116,56 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(self.status()["wallpaperFile"], previous["imageFile"])
         self.assertFalse((self.root / "wallpapers" / (next_id + ".jpg")).exists())
         self.assertNotIn("private diagnostic", self.status()["message"])
+
+    def test_prefetch_and_consume_without_generation(self):
+        self.settings.update(autoEnabled=True, intervalHours=6, prefetchCount=2)
+        atomic_json(self.root / "settings.json", self.settings)
+        self.assertEqual(self.invoke(), 0)
+        self.assertEqual(len(self.calls), 3)
+        queue = self.root / "queue"
+        self.assertEqual(len(list(queue.glob("*.json"))), 2)
+        self.assertEqual(self.invoke(mode="scheduled", job_id=str(uuid4())), 0)
+        self.assertEqual(len(self.calls), 3)
+        self.settings["prefetchCount"] = 0
+        atomic_json(self.root / "settings.json", self.settings)
+        self.assertEqual(self.invoke(job_id=str(uuid4())), 0)
+        self.assertEqual(len(self.calls), 3)
+        self.assertEqual(len(history_at(self.root)), 2)
+        self.assertEqual(len(list(queue.glob("*.json"))), 1)
+
+    def test_recover_after_apply_failure_without_regenerating(self):
+        def fail(_):
+            raise OSError("synthetic application failure")
+        self.assertEqual(self.invoke(apply_wallpaper=fail), 1)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.invoke(), 0)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(history_at(self.root)[0]["id"], self.job)
+
+    def test_recover_after_history_write_failure(self):
+        def fail_history(path, value):
+            if path.name == "history.json":
+                raise OSError("synthetic persistence failure")
+            atomic_json(path, value)
+        with patch("parallellife.worker.atomic_json", side_effect=fail_history):
+            self.assertEqual(self.invoke(), 1)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.invoke(job_id=str(uuid4())), 0)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(history_at(self.root)[0]["id"], self.job)
+
+    def test_recover_after_queue_image_move_failure(self):
+        replace = os.replace
+        def fail_move(source, target):
+            if Path(source).name == "validated.jpg":
+                raise OSError("synthetic interrupted queue commit")
+            replace(source, target)
+        with patch("parallellife.worker.os.replace", side_effect=fail_move):
+            self.assertEqual(self.invoke(), 1)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.invoke(), 0)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(history_at(self.root)[0]["id"], self.job)
 
     def test_outside_and_corrupt_result(self):
         def outside(*_):
