@@ -35,6 +35,20 @@ try {
     }
     & $python -m parallellife.install
     if ($LASTEXITCODE -ne 0) { exit 1 }
+    $venv = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
+    & $venv -c 'from parallellife.runtime import candidates; raise SystemExit(0 if candidates() else 1)'
+    if ($LASTEXITCODE -ne 0) {
+        $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
+        if ($winget) {
+            $choice = Read-Host 'Codex CLI is missing. Install the official OpenAI package now? [Y/n]'
+            if ($choice -notmatch '^(n|no)$') {
+                & $winget.Source install --id OpenAI.Codex --exact --source winget --accept-package-agreements --accept-source-agreements
+                if ($LASTEXITCODE -ne 0) { Write-Warning 'Codex installation did not finish. See https://github.com/openai/codex for official installation.' }
+            }
+        } else {
+            Write-Host 'Install Codex from https://github.com/openai/codex if you want to generate wallpapers.'
+        }
+    }
     Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\wscript.exe') -ArgumentList ('"' + (Join-Path $PSScriptRoot 'Start.vbs') + '"')
 } catch {
     Write-Host $_.Exception.Message -ForegroundColor Red
