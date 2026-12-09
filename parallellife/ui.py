@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import webbrowser
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from uuid import uuid4
@@ -25,7 +26,7 @@ from .activation import active
 from .doctor import diagnose, synthetic_image
 from .state import consent_matches, fingerprint, plain, read_settings
 from .worker import atomic_json, directory, history_at
-from .ui_model import references, gallery_image, diagnostic_summary, image_prompt, caption_meta
+from .ui_model import import_references, references, gallery_image, diagnostic_summary, image_prompt, caption_meta
 from .schedule import configure, current_plan, legacy_schedule, schedule_summary, ScheduleError
 
 
@@ -113,6 +114,7 @@ class App:
         self.checking = False
         self.synthetic_check = False
         self.auth_report = None
+        self.login_process = None
         self.auth_text = tk.StringVar(value="Codex: checking existing sign-in…")
         self.test_text = tk.StringVar(value="")
         self.last_diagnostic = None
@@ -238,6 +240,8 @@ class App:
         self.update_link = ttk.Button(footer, text="Update available", command=lambda: self.navigate("updates"))
         self.navigate("home")
         self.refresh()
+        if self.can_generate and not self.records and not (self.root / "settings.json").exists():
+            self.navigate("settings")
         self.poll_after = self.window.after(750, self.poll)
         window.protocol("WM_DELETE_WINDOW", self.close)
         self.codex.trace_add("write", self.runtime_changed)
@@ -634,6 +638,7 @@ class App:
         ttk.Button(probe_actions, text="Check connection", command=self.auto_probe).pack(side="left")
         ttk.Button(probe_actions, text="Test image generation", command=self.smoke).pack(side="left", padx=8)
         ttk.Button(probe_actions, text="Copy diagnostic", command=self.copy_diagnostic).pack(side="left")
+        ttk.Button(form, text="Install / sign in to Codex", command=self.sign_in).pack(anchor="w", pady=(6, 0))
         ttk.Label(probe_actions, textvariable=self.test_text, wraplength=360, style="Muted.TLabel").pack(side="left", padx=10)
         form = ttk.LabelFrame(panel, text="Reference photos & privacy", padding=(12, 8))
         form.pack(fill="x", pady=(0,8), before=codex_form)
@@ -663,6 +668,18 @@ class App:
                 consent_status()
             except (OSError, ValueError):
                 self.alert("Add one to five valid reference images and review consent again.")
+        def add_photos():
+            selected = filedialog.askopenfilenames(parent=self.window, title="Add reference photos",
+                                                   filetypes=[("Photos", "*.jpg *.jpeg *.png")])
+            if not selected:
+                return
+            try:
+                if import_references(self.root, [Path(path) for path in selected]):
+                    self.save_settings({**self.settings, "referenceConsent":False, "consentFingerprint":""})
+                consent_status()
+            except (OSError, ValueError) as exc:
+                self.alert(str(exc) if isinstance(exc, ValueError) else "Could not import the selected reference photos.")
+
         def open_refs():
             try:
                 folder = self.root / "references"
@@ -673,13 +690,23 @@ class App:
                 self.alert("Reference folder is unavailable.")
         row = ttk.Frame(form)
         row.pack(fill="x", pady=(8, 0))
+        ttk.Button(row, text="Add photos…", command=add_photos,
+                   state="normal" if self.can_generate else "disabled").pack(side="left", padx=(0, 8))
         ttk.Button(row, text="Open photos folder", command=open_refs).pack(side="left")
         ttk.Button(row, text="Allow / revoke", command=consent,
                    state="normal" if self.can_generate else "disabled").pack(side="left", padx=8)
         consent_status()
-        # Most used first; the technical Codex section goes last.
+        # Existing users keep the schedule first; a new user sees connection/photos first.
+        first_setup = not self.records and not (self.root / "settings.json").exists()
+        if first_setup:
+            ttk.Label(panel, text="Connect Codex, add reference photos, allow their use, then save your preferred schedule.",
+                      style="Muted.TLabel", wraplength=620).pack(fill="x", before=photos_form, pady=(0, 8))
+            photos_form.pack_configure(after=codex_form)
         form = ttk.LabelFrame(panel, text="Automatic wallpaper changes", padding=(12, 8))
-        form.pack(fill="x", pady=(0,8), before=photos_form)
+        if first_setup:
+            form.pack(fill="x", pady=(0,8))
+        else:
+            form.pack(fill="x", pady=(0,8), before=photos_form)
         intervals = {"Every 6 hours": 6, "Every 12 hours": 12, "Every day": 24, "Every week": 168}
         aheads = {"None": 0, "1 wallpaper": 1, "2 wallpapers": 2, "3 wallpapers": 3}
         automatic = tk.BooleanVar(value=self.settings["autoEnabled"])
@@ -760,6 +787,27 @@ class App:
                 summary = "Scheduled task could not be checked. Review settings."
             self.scheduler_queue.put(summary)
         threading.Thread(target=work, daemon=True).start()
+
+    def sign_in(self):
+        """Use the official CLI for a user-initiated ChatGPT sign-in."""
+        if self.login_process is not None and self.login_process.poll() is None:
+            return
+        from .runtime import Runtime, codex_home, RuntimeError as CodexRuntimeError
+        report = self.auth_report or {}
+        candidate = next((entry for entry in report.get("candidates", [])
+                          if entry.get("version") and entry.get("executable")), None)
+        if os.name != "nt" or not candidate:
+            webbrowser.open("https://developers.openai.com/codex/cli")
+            return
+        try:
+            runtime = Runtime(Path(candidate["executable"]), codex_home(os.environ, Path.home(), platform.system()),
+                              "auto", candidate["version"])
+            self.login_process = subprocess.Popen(
+                [str(runtime.executable), *runtime.auth_args, "-c", 'forced_login_method="chatgpt"', "login"],
+                cwd=self.checkout, env=runtime.environment(), creationflags=subprocess.CREATE_NEW_CONSOLE)
+            self.auth_text.set("Codex: complete sign-in in the opened window.")
+        except (OSError, CodexRuntimeError):
+            self.alert("Could not start the official Codex sign-in. See the Codex installation instructions.")
 
     def save_legacy_schedule(self, values):
         """Windows: persist settings, then register the PowerShell worker's task."""
@@ -859,7 +907,7 @@ class App:
 
     def update_idle(self):
         # Cross-process generation locks are acquired inside install().
-        return self.process is None and not self.checking and not self.scheduler_busy
+        return self.process is None and not self.checking and not self.scheduler_busy and self.login_process is None
 
     def install_update(self):
         if self.update_busy or not self.update_result or self.update_result.state != "available":
@@ -1027,6 +1075,9 @@ class App:
                 self.check_schedule()
         except queue.Empty:
             pass
+        if self.login_process is not None and self.login_process.poll() is not None:
+            self.login_process = None
+            self.auto_probe()
         if self.poll_updates():
             return
         try:
