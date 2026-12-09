@@ -42,7 +42,11 @@ function Get-ParallelScheduleStart {
 }
 
 function Get-ParallelScheduleAction {
-    param([string]$DataRoot, [string]$WorkerPath)
+    param([string]$DataRoot, [string]$WorkerPath, [string]$Python, [string]$Checkout)
+    if ($Python) {
+        $argsText = '-m parallellife worker --mode scheduled --data-root ' + (ConvertTo-ParallelScheduleArgument -Value $DataRoot)
+        return New-ScheduledTaskAction -Execute $Python -Argument $argsText -WorkingDirectory $Checkout
+    }
     # powershell.exe -WindowStyle Hidden still flashes a console for a moment,
     # which is visible every hour. wscript.exe has no window and starts
     # PowerShell already hidden through RunHidden.vbs next to the worker.
@@ -77,7 +81,7 @@ function Get-ParallelScheduleTask {
 }
 
 function Get-ParallelScheduleStatus {
-    param([string]$DataRoot, [bool]$Enabled, [int]$IntervalHours, [string]$DailyTime, [string]$WorkerPath)
+    param([string]$DataRoot, [bool]$Enabled, [int]$IntervalHours, [string]$DailyTime, [string]$WorkerPath, [string]$Python, [string]$Checkout)
     $task = Get-ParallelScheduleTask
     if ($null -eq $task) {
         return @{ state = $(if ($Enabled) { 'missing' } else { 'off' }) }
@@ -85,7 +89,11 @@ function Get-ParallelScheduleStatus {
     if ($task.Description -ne 'Generate a ParallelLife desktop wallpaper when due.') {
         return @{ state = 'unmanaged' }
     }
-    $expected = Get-ParallelScheduleAction -DataRoot ([IO.Path]::GetFullPath($DataRoot)) -WorkerPath ([IO.Path]::GetFullPath($WorkerPath))
+    $expected = if ($Python) {
+        Get-ParallelScheduleAction -DataRoot ([IO.Path]::GetFullPath($DataRoot)) -Python ([IO.Path]::GetFullPath($Python)) -Checkout ([IO.Path]::GetFullPath($Checkout))
+    } else {
+        Get-ParallelScheduleAction -DataRoot ([IO.Path]::GetFullPath($DataRoot)) -WorkerPath ([IO.Path]::GetFullPath($WorkerPath))
+    }
     $actions = @($task.Actions)
     $hourly = @($task.Triggers | Where-Object { $_.Repetition -and $_.Repetition.Interval -eq 'PT1H' })
     $logon = @($task.Triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' -and $_.Enabled })
@@ -119,7 +127,7 @@ function Set-ParallelSchedule {
         [Parameter(Mandatory)][bool]$Enabled,
         [Parameter(Mandatory)][int]$IntervalHours,
         [Parameter(Mandatory)][string]$DailyTime,
-        [Parameter(Mandatory)][string]$WorkerPath
+        [string]$WorkerPath, [string]$Python, [string]$Checkout
     )
     $ErrorActionPreference = 'Stop'
     $taskName = 'ParallelLife'
@@ -127,23 +135,36 @@ function Set-ParallelSchedule {
 
     if ($Enabled) {
         $start = Get-ParallelScheduleStart -IntervalHours $IntervalHours -DailyTime $DailyTime
-        foreach ($path in @($DataRoot, $WorkerPath)) {
+        $paths = if ($Python) { @($DataRoot, $Python, $Checkout) } else { @($DataRoot, $WorkerPath) }
+        foreach ($path in $paths) {
             if ($path -notmatch '^(?:[a-zA-Z]:[\\/]|\\\\[^\\]+\\[^\\]+(?:\\|$))') {
                 throw 'Scheduled paths must be absolute.'
             }
         }
         $DataRoot = [IO.Path]::GetFullPath($DataRoot)
-        $WorkerPath = [IO.Path]::GetFullPath($WorkerPath)
-        if (-not (Test-Path -LiteralPath $WorkerPath -PathType Leaf)) {
-            throw 'Scheduled worker script does not exist.'
-        }
-        if ([IO.Path]::GetExtension($WorkerPath) -ne '.ps1') {
-            throw 'Scheduled worker must be a PowerShell script.'
+        if ($Python) {
+            $Python = [IO.Path]::GetFullPath($Python)
+            $Checkout = [IO.Path]::GetFullPath($Checkout)
+            if (-not (Test-Path -LiteralPath $Python -PathType Leaf) -or
+                -not (Test-Path -LiteralPath (Join-Path $Checkout 'parallellife\__main__.py') -PathType Leaf)) {
+                throw 'Python application is not installed.'
+            }
+        } else {
+            $WorkerPath = [IO.Path]::GetFullPath($WorkerPath)
+            if (-not (Test-Path -LiteralPath $WorkerPath -PathType Leaf)) {
+                throw 'Scheduled worker script does not exist.'
+            }
+            if ([IO.Path]::GetExtension($WorkerPath) -ne '.ps1') {
+                throw 'Scheduled worker must be a PowerShell script.'
+            }
         }
     }
 
     $sid = Get-ParallelScheduleIdentity
     $existing = @(Get-ParallelScheduleTask)
+    if ($existing.Count -eq 1 -and $existing[0].Description -ne 'Generate a ParallelLife desktop wallpaper when due.') {
+        throw 'Refusing to modify an unmanaged task.'
+    }
     if (-not $Enabled) {
         if ($existing.Count -eq 1) {
             Unregister-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Confirm:$false -ErrorAction Stop
@@ -151,7 +172,13 @@ function Set-ParallelSchedule {
         return
     }
 
-    $action = Get-ParallelScheduleAction -DataRoot $DataRoot -WorkerPath $WorkerPath
+    $action = Get-ParallelScheduleAction -DataRoot $DataRoot -WorkerPath $WorkerPath -Python $Python -Checkout $Checkout
+    if ($existing.Count -eq 1 -and $existing[0].State -eq 'Running' -and (
+        $existing[0].Actions[0].Execute -ne $action.Execute -or
+        $existing[0].Actions[0].Arguments -cne $action.Arguments -or
+        $existing[0].Actions[0].WorkingDirectory -ne $action.WorkingDirectory)) {
+        throw 'The existing wallpaper task is running. Its action will be migrated when idle.'
+    }
     # Daily runs also repeat hourly after the slot, so a run that failed because
     # Codex was unavailable is retried the same day. No repetition duration means
     # indefinite repetition, with no resident service; Generate.ps1 skips without

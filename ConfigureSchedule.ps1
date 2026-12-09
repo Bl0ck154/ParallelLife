@@ -1,6 +1,7 @@
 # Apply or inspect the current-user task using persisted settings.
 param([Parameter(Mandatory)][string]$DataRoot,
-      [ValidateSet('Apply','Inspect','Reconcile')][string]$Operation = 'Apply')
+      [ValidateSet('Apply','Inspect','Reconcile','Enable','Disable')][string]$Operation = 'Apply',
+      [string]$Python, [int]$IntervalHours, [string]$DailyTime)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Schedule.ps1')
 $path = Join-Path $DataRoot 'settings.json'
@@ -14,7 +15,16 @@ $params = @{
     IntervalHours = [int]$settings.intervalHours; DailyTime = [string]$settings.dailyTime
     WorkerPath = (Join-Path $PSScriptRoot 'Generate.ps1')
 }
-if ($Operation -eq 'Apply') {
+if ($Python) {
+    $params.Python = $Python
+    $params.Checkout = $PSScriptRoot
+}
+if ($Operation -in @('Enable','Disable')) {
+    $params.Enabled = $Operation -eq 'Enable'
+    $params.IntervalHours = $IntervalHours
+    $params.DailyTime = $DailyTime
+}
+if ($Operation -in @('Apply','Enable','Disable')) {
     Set-ParallelSchedule @params
     return
 }

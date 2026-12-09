@@ -58,9 +58,16 @@ def main() -> int:
         from .worker import run
         from .bridge import generate
         from .desktop import display_size, apply_wallpaper
-        result = run(args.data_root, director_file=checkout / "Director.md", generate=generate,
-                   display_size=display_size, apply_wallpaper=apply_wallpaper, mode=args.mode,
-                   job_id=args.job_id, feedback_id=args.feedback_id, rating=args.rating)
+        # Coordinate with any already-running Windows worker during cutover.
+        from .updater import legacy_worker_guard, UpdateError
+        try:
+            with legacy_worker_guard():
+                result = run(args.data_root, director_file=checkout / "Director.md", generate=generate,
+                             display_size=display_size, apply_wallpaper=apply_wallpaper, mode=args.mode,
+                             job_id=args.job_id, feedback_id=args.feedback_id, rating=args.rating)
+        except UpdateError as exc:
+            print(str(exc))
+            return 0 if args.mode == "scheduled" else 1
         if args.mode == "scheduled":
             from .updater import scheduled_update
             scheduled_update(checkout, args.data_root, python_active=True)

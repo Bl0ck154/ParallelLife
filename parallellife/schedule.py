@@ -16,7 +16,6 @@ import sys
 
 from .processes import hidden_process_options, windowless_python
 
-TASK = "ParallelLifePython"
 LABEL = "io.parallellife.worker"
 SERVICE = "parallellife-worker.service"
 TIMER = "parallellife-worker.timer"
@@ -88,12 +87,9 @@ def linux_units(plan: Schedule) -> dict[str, str]:
 
 
 def windows_args(plan: Schedule, enabled: bool) -> list[str]:
-    script = Path(__file__).with_name("windows_schedule.ps1")
-    powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-    return [str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned",
-            "-File", str(script), "-Action", "Enable" if enabled else "Disable",
-            "-Python", str(plan.executable), "-Checkout", str(plan.checkout),
-            "-DataRoot", str(plan.data_root), "-DailyTime", plan.daily_time]
+    return [*windows_command(plan.checkout, plan.data_root, "Enable" if enabled else "Disable"),
+            "-Python", str(plan.executable), "-IntervalHours", str(plan.interval_hours),
+            "-DailyTime", plan.daily_time]
 
 
 def current_plan(data_root: Path, settings: dict, checkout: Path) -> Schedule:
@@ -231,14 +227,20 @@ def configure_linux(plan: Schedule, enabled: bool, *, home: Path, runner=_run) -
         raise ScheduleError("Systemd timer update failed.") from exc
 
 
-def legacy_schedule(checkout: Path, data_root: Path, operation: str = "Apply", *, runner=subprocess.run) -> dict:
-    """One Windows adapter for apply, inspection and repair of the current task."""
-    script = checkout / "ConfigureSchedule.ps1"
+def windows_command(checkout: Path, data_root: Path, operation: str) -> list[str]:
     powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    return [str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned",
+            "-File", str(checkout / "ConfigureSchedule.ps1"), "-DataRoot", str(data_root), "-Operation", operation]
+
+
+def windows_schedule(checkout: Path, data_root: Path, operation: str = "Apply", *,
+                     executable: Path | None = None, runner=subprocess.run) -> dict:
+    """One current-user Windows task, whether the worker is legacy or native."""
+    args = windows_command(checkout, data_root, operation)
+    if executable is not None:
+        args += ["-Python", str(executable)]
     try:
-        result = runner([str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned",
-                         "-File", str(script), "-DataRoot", str(data_root), "-Operation", operation],
-                        stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+        result = runner(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                         errors="replace", timeout=60, check=True, **hidden_process_options())
         return {} if operation == "Apply" else json.loads(result.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -264,7 +266,12 @@ def configure(plan: Schedule, enabled: bool) -> None:
     import platform
     system = platform.system()
     if system == "Windows":
-        _run(windows_args(plan, enabled))
+        from .updater import legacy_worker_guard, UpdateError
+        try:
+            with legacy_worker_guard():
+                _run(windows_args(plan, enabled))
+        except UpdateError as exc:
+            raise ScheduleError(str(exc)) from exc
     elif system == "Darwin":
         configure_mac(plan, enabled, home=Path.home(), uid=os.getuid())
     elif system == "Linux":

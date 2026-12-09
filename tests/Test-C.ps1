@@ -98,6 +98,7 @@ try {
     $script:Registered = 0
     $script:Removed = 0
     $script:LastTask = $null
+    $script:FailRegister = $false
     function Get-ParallelScheduleIdentity { $script:Sid }
     function Get-ScheduledTask {
         [CmdletBinding()]param()
@@ -122,15 +123,19 @@ try {
     }
     function New-ScheduledTask {
         param($Action, $Trigger, $Principal, $Settings, $Description)
-        [pscustomobject]@{ Action = $Action; Trigger = $Trigger; Principal = $Principal; Settings = $Settings }
+        [pscustomobject]@{ Action = $Action; Trigger = $Trigger; Principal = $Principal; Settings = $Settings; Description = $Description }
     }
     function Register-ScheduledTask {
         [CmdletBinding()]param($TaskName, $TaskPath, $InputObject, [switch]$Force)
         Assert-True ($TaskName -eq 'ParallelLife' -and $TaskPath -eq '\' -and $Force.IsPresent) 'only fixed root task registered'
+        if ($script:FailRegister) { throw 'synthetic registration failure' }
         $script:Registered++
         $script:LastTask = $InputObject
         $script:FakeTasks = @($script:FakeTasks | Where-Object { $_.TaskName -ne $TaskName -or $_.TaskPath -ne $TaskPath })
-        $script:FakeTasks += [pscustomobject]@{ TaskName = $TaskName; TaskPath = $TaskPath; Principal = $InputObject.Principal }
+        $script:FakeTasks += [pscustomobject]@{
+            TaskName = $TaskName; TaskPath = $TaskPath; Principal = $InputObject.Principal
+            Description = $InputObject.Description; State = 'Ready'; Actions = @($InputObject.Action)
+        }
         $InputObject
     }
     function Unregister-ScheduledTask {
@@ -225,6 +230,40 @@ try {
     Assert-True ((Get-ParallelScheduleStatus @params).state -eq 'stale') 'outdated task action detected'
     $task.Description = 'Other application'
     Assert-True ((Get-ParallelScheduleStatus @params).state -eq 'unmanaged') 'unmanaged task never repaired'
+
+    # Migrate the existing task by updating its action in place, never deleting
+    # the old one before the replacement is registered.
+    $task.Description = 'Generate a ParallelLife desktop wallpaper when due.'
+    $task.Actions[0] = Get-ParallelScheduleAction -DataRoot $data -WorkerPath $worker
+    $python = Join-Path $root 'pythonw.exe'
+    [IO.File]::WriteAllText($python, 'synthetic executable')
+    $null = New-Item -ItemType Directory -Path (Join-Path $root 'parallellife')
+    [IO.File]::WriteAllText((Join-Path $root 'parallellife\__main__.py'), '# fixture')
+    $native = $params.Clone()
+    $native.Python = $python
+    $native.Checkout = $root
+    $oldAction = $task.Actions[0]
+    $beforeRegistered = $script:Registered
+    $beforeRemoved = $script:Removed
+    Assert-True ((Get-ParallelScheduleStatus @native).state -eq 'stale') 'legacy action detected for native plan'
+    $task.State = 'Running'
+    Assert-Throws { Set-ParallelSchedule @native } 'running'
+    Assert-True ($script:Registered -eq $beforeRegistered) 'running task remains intact'
+    $task.State = 'Ready'
+    $script:FailRegister = $true
+    Assert-Throws { Set-ParallelSchedule @native } 'synthetic registration failure'
+    Assert-True ($script:FakeTasks[0].Actions[0] -eq $oldAction -and $script:Removed -eq $beforeRemoved) 'failed registration leaves old task'
+    $script:FailRegister = $false
+    Set-ParallelSchedule @native
+    Assert-True ($script:FakeTasks.Count -eq 1 -and $script:Removed -eq $beforeRemoved) 'migration replaces one task without unregistering'
+    Assert-True ($script:LastTask.Action.Execute -eq $python) 'native Python action selected'
+    Assert-True ($script:LastTask.Action.Argument -ceq ('-m parallellife worker --mode scheduled --data-root "' + $data + '"')) 'native command preserves data path'
+    Assert-True ($script:LastTask.Action.WorkingDirectory -eq $root) 'native checkout preserved'
+    $script:FakeTasks[0].Description = 'Other application'
+    Assert-Throws { Set-ParallelSchedule @native } 'unmanaged'
+    $native.Enabled = $false
+    Assert-Throws { Set-ParallelSchedule @native } 'unmanaged'
+    Assert-True ($script:Removed -eq $beforeRemoved) 'unmanaged task never deleted'
 
     Write-Output "C mock tests PASS ($script:Assertions assertions). No desktop/task changes."
 } finally {

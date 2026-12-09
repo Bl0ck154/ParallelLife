@@ -5,8 +5,7 @@ $root = $PSScriptRoot
 try {
     $tasks = @(Get-ScheduledTask -ErrorAction Stop | Where-Object {
         $_.TaskPath -eq '\' -and $_.Actions.WorkingDirectory -eq $root -and
-        (($_.TaskName -eq 'ParallelLife' -and $_.Description -eq 'Generate a ParallelLife desktop wallpaper when due.') -or
-         ($_.TaskName -eq 'ParallelLifePython' -and $_.Description -eq 'ParallelLife Python worker (managed)'))
+        $_.TaskName -eq 'ParallelLife' -and $_.Description -eq 'Generate a ParallelLife desktop wallpaper when due.'
     })
     $busy = @(Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe' OR Name='powershell.exe'" |
         Where-Object { $_.ProcessId -ne $PID -and
@@ -22,11 +21,7 @@ try {
     }
     foreach ($task in $tasks) {
         $data = Join-Path $env:LOCALAPPDATA 'ParallelLife'
-        if ($task.TaskName -eq 'ParallelLife') {
-            Set-ParallelSchedule -DataRoot $data -Enabled $false -IntervalHours 24 -DailyTime '09:00' -WorkerPath (Join-Path $root 'Generate.ps1')
-        } else {
-            & (Join-Path $root 'parallellife\windows_schedule.ps1') -Action Disable
-        }
+        Set-ParallelSchedule -DataRoot $data -Enabled $false -IntervalHours 24 -DailyTime '09:00'
     }
     $shell = New-Object -ComObject WScript.Shell
     $shortcut = Join-Path $shell.SpecialFolders.Item('Programs') 'ParallelLife.lnk'

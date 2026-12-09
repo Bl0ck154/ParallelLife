@@ -27,7 +27,7 @@ from .doctor import diagnose, synthetic_image
 from .state import consent_matches, fingerprint, plain, read_settings
 from .worker import atomic_json, directory, history_at
 from .ui_model import import_references, references, gallery_image, diagnostic_summary, image_prompt, caption_meta
-from .schedule import configure, current_plan, legacy_schedule, schedule_summary, ScheduleError
+from .schedule import configure, current_plan, windows_schedule, schedule_summary, ScheduleError
 
 
 def rating_symbol(key: str, active: bool) -> str:
@@ -753,6 +753,7 @@ class App:
                     except Exception:
                         self.save_settings({**old, "autoEnabled":False})
                     raise
+                self.check_schedule()
                 self.show_page("home")
             except Exception:
                 self.alert("Could not save schedule or settings. Review consent and native scheduler availability.")
@@ -762,7 +763,7 @@ class App:
         self.show_page("settings")
 
     def check_schedule(self):
-        if self.enabled or os.name != "nt" or not self.can_generate:
+        if os.name != "nt" or not self.can_generate:
             self.scheduler_text.set("Native scheduler activation is pending.")
             return
         if self.scheduler_busy:
@@ -779,7 +780,18 @@ class App:
                         repair = settings["autoEnabled"] and consent_matches(settings, references(self.root))
                     except (OSError, ValueError):
                         repair = False
-                    report = legacy_schedule(self.checkout, self.root, "Reconcile" if repair else "Inspect")
+                    executable = current_plan(self.root, settings, self.checkout).executable if self.enabled else None
+                    if self.enabled and repair:
+                        # Do not replace the scheduled action while an older
+                        # Windows generation owns the existing user mutex.
+                        try:
+                            with updater.legacy_worker_guard():
+                                report = windows_schedule(self.checkout, self.root, "Reconcile", executable=executable)
+                        except updater.UpdateError:
+                            report = windows_schedule(self.checkout, self.root, "Inspect", executable=executable)
+                    else:
+                        report = windows_schedule(self.checkout, self.root, "Reconcile" if repair else "Inspect",
+                                                  executable=executable)
                 summary = schedule_summary(report)
                 if settings["autoEnabled"] and not repair:
                     summary += " Review reference consent before automatic generation."
@@ -818,7 +830,7 @@ class App:
         old = dict(self.settings)
         def apply(settings):
             self.save_settings(settings)
-            legacy_schedule(self.checkout, self.root)
+            windows_schedule(self.checkout, self.root)
         with self.scheduler_lock:
             try:
                 apply(values)
