@@ -177,16 +177,15 @@ def prepare(runtime: Runtime, job: Path, refs: list[Path], director: str,
               "required": ["concept", "imagePrompt"], "additionalProperties": False}
     with (job / "codex-schema.json").open("x", encoding="utf-8") as file:
         json.dump(schema, file)
-    # Restrict the native Codex job to its own attached reference files.
-    profile = json.dumps(str(job), ensure_ascii=False)
+    # Match the working Windows invocation: ordinary Codex read-only sandbox,
+    # fresh session with attached images, no app-specific permission profile.
     args = [str(runtime.executable), "exec", "--ignore-user-config", "--ignore-rules",
-            "--strict-config", "-c", 'approval_policy="never"', "-c", 'web_search="disabled"',
-            "-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"',
-            *runtime.auth_args, "-c", 'default_permissions="parallel_life"',
-            "-c", 'permissions.parallel_life.filesystem={":minimal"="read",' + profile + '="read"}']
+            "--strict-config", "--sandbox", "read-only", "-c", 'approval_policy="never"',
+            "-c", 'web_search="disabled"', "-c", 'forced_login_method="chatgpt"',
+            "-c", 'model_provider="openai"', *runtime.auth_args]
     if os.name == "nt":
         args += ["-c", 'windows.sandbox="elevated"']
-    args += ["-c", "mcp_servers={}", "-c", 'permissions.parallel_life.network.enabled=false']
+    args += ["-c", "mcp_servers={}"]
     for tool in ("shell_tool", "unified_exec", "apps", "hooks", "request_permissions_tool",
                  "plugins", "remote_plugin", "computer_use", "browser_use", "multi_agent",
                  "multi_agent_v2", "skill_mcp_dependency_install", "view_image"):
@@ -406,8 +405,6 @@ def _native_protocol(runtime: Runtime, job: Path, refs: list[Path], director: st
 
 def generate(job: Path, refs: list[Path], director: str, recent: list[dict],
              size: tuple[int, int], codex_path: str) -> Result:
-    # The normal invocation uses the restricted Codex permission profile
-    # configured by prepare(). Runtime errors are reported by the CLI itself.
     check_cancel(job)
     runtime = select_runtime(cwd=job, explicit=codex_path)
     return _native_protocol(runtime, job, refs, director, recent, size, runner=run_process,

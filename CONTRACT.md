@@ -15,7 +15,7 @@ The UI owns settings; one worker owns history, queue and status. Atomic state wr
 ## Shared entrypoints
 python -m parallellife opens the UI. The worker accepts --mode manual|scheduled|feedback, --data-root, optional --job-id, and feedback --feedback-id/--rating. Exit 0 success/legitimate skip, 1 failure, 2 cancellation. Scheduled work respects saved due times, avoids backlog and checks for updates after the worker finishes. Manual and scheduled jobs use the same process lock. Desktop and scheduler adapters are platform-specific, not alternate worker implementations.
 
-The Codex bridge attaches staged files to a fresh session; its machine-generated session identity determines the output. Return a validated image and concept/imagePrompt metadata (a safe description if absent). Never follow model-supplied local paths or run generated commands. Use the existing official runtime and scoped permissions. Optional diagnostics do not enable or disable generation.
+The Codex bridge attaches staged files to a fresh session; its machine-generated session identity determines the output. Return a validated image and concept/imagePrompt metadata (a safe description if absent). Never follow model-supplied local paths or run generated commands. Use the existing official runtime and standard sandbox. Optional diagnostics do not enable or disable generation.
 
 Windows scheduler uses the existing current-user ParallelLife task, hourly checks and logon catch-up, no admin or wake, and one active instance. Preserve settings/history during action migration. macOS and GNOME use native user scheduling. No new resident process.
 
