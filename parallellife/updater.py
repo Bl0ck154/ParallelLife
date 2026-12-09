@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 
-from .processes import hidden_process_options, windowless_python
+from .processes import Busy, file_lock, hidden_process_options, windowless_python
 
 REPOSITORY = "Bl0ck154/ParallelLife"
 REMOTE_URLS = {
@@ -168,7 +168,7 @@ def install(root: Path, expected: Update, run=git, *, data_root: Path | None = N
             if data_root is not None:
                 stack.enter_context(legacy_worker_guard())
                 if python_active:
-                    from .worker import Busy, worker_lock
+                    from .worker import worker_lock
                     try:
                         stack.enter_context(worker_lock(data_root))
                     except Busy:
@@ -179,12 +179,53 @@ def install(root: Path, expected: Update, run=git, *, data_root: Path | None = N
             run(root, "merge", "--ff-only", "--no-overwrite-ignore", fresh.target, timeout=40)
             if run(root, "rev-parse", "HEAD") != fresh.target:
                 raise UpdateError("Could not confirm the installed revision.")
-        return Update("installed", f"Version {fresh.version} installed. Restarting…",
+        return Update("installed", f"Version {fresh.version} installed.",
                       fresh.current, fresh.target, fresh.version, fresh.automatic)
     except UpdateError as exc:
         return Update("unavailable", str(exc))
     except (OSError, ValueError):
         return Update("unavailable", "Could not safely install the update.")
+
+
+@contextmanager
+def ui_guard(root: Path):
+    """The UI holds this checkout lock; unattended installation holds it too."""
+    if not (root / ".git").exists():
+        yield
+        return
+    with file_lock(root / ".parallellife-ui.lock"):
+        yield
+
+
+def unattended(root: Path, data_root: Path, run=git, *, python_active: bool = False) -> Update:
+    """Install verified updates after a scheduled run, without starting a GUI."""
+    if not auto_preference(root, run):
+        return Update("skipped", "Automatic updates are disabled or unavailable.")
+    expected = check(root, run)
+    if expected.state != "available" or not expected.automatic:
+        return expected
+    try:
+        with ui_guard(root):
+            return install(root, expected, run, data_root=data_root, python_active=python_active)
+    except Busy:
+        return Update("skipped", "ParallelLife is open; its own updater will handle the update.")
+    except OSError:
+        return Update("unavailable", "Could not coordinate with the open application.")
+
+
+def scheduled_update(root: Path, data_root: Path, *, python_active: bool = False) -> None:
+    """Best effort: an update must not change the wallpaper worker's exit code."""
+    from datetime import datetime, timezone
+    from .worker import atomic_json, directory
+    try:
+        result = unattended(root, data_root, python_active=python_active)
+        if result.state != "skipped":
+            directory(data_root)
+            atomic_json(data_root / "update-status.json",
+                        {"state": result.state, "message": result.message,
+                         "version": result.version, "updatedUtc": datetime.now(timezone.utc).isoformat()})
+    except (OSError, ValueError, UpdateError):
+        pass
 
 
 def restart(root: Path, data_root: Path) -> None:

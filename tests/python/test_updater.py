@@ -23,6 +23,7 @@ class UpdaterTest(unittest.TestCase):
         updater.git(self.remote, "init", "-b", "main")
         updater.git(self.remote, "config", "user.name", "Fixture")
         updater.git(self.remote, "config", "user.email", "fixture@example.invalid")
+        (self.remote / ".gitignore").write_text("/.parallellife-ui.lock\n")
         (self.remote / "VERSION").write_text("0.3.0\n")
         (self.remote / "requirements.txt").write_text("Pillow\n")
         self.commit("initial")
@@ -147,6 +148,23 @@ class UpdaterTest(unittest.TestCase):
         self.assertEqual(result.state, "available")
         self.assertEqual(updater.install(self.clone, result, self.run).state, "unavailable")
         self.assertEqual((self.clone / "private.txt").read_text(), "local personal data")
+
+    def test_unattended_installs_only_when_ui_closed(self):
+        self.advance()
+        with updater.ui_guard(self.clone):
+            result = updater.unattended(self.clone, self.root / "data", self.run)
+        self.assertEqual(result.state, "skipped")
+        self.assertEqual((self.clone / "VERSION").read_text().strip(), "0.3.0")
+        result = updater.unattended(self.clone, self.root / "data", self.run)
+        self.assertEqual(result.state, "installed")
+        self.assertEqual((self.clone / "VERSION").read_text().strip(), "0.3.1")
+
+    def test_unattended_respects_opt_out(self):
+        self.advance()
+        updater.set_auto(self.clone, False, self.run)
+        result = updater.unattended(self.clone, self.root / "data", self.run)
+        self.assertEqual(result.state, "skipped")
+        self.assertEqual((self.clone / "VERSION").read_text().strip(), "0.3.0")
 
     def test_detached_or_other_branch_and_no_clone(self):
         updater.git(self.clone, "checkout", "-b", "experiment")
