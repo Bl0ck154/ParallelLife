@@ -76,6 +76,8 @@ class Result:
     concept: str
     image_prompt: str | None
     style: str | None = None
+    planned_image_prompt: str | None = None
+    planned_style: str | None = None
 
 
 def check_cancel(job: Path) -> None:
@@ -133,6 +135,45 @@ def copy_artifact(home: Path, thread: str, job: Path, started: float) -> Path:
     return target
 
 
+FALLBACK_CONCEPT = "ParallelLife wallpaper (Codex did not return a valid description)."
+
+
+def metadata_fields(obj: dict) -> dict:
+    """Validate individual fields without throwing away valid siblings."""
+    fields = {}
+    for key, limit, controls in (
+        ("concept", 600, r"[\x00-\x1f\x7f]"),
+        ("imagePrompt", 4000, r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]"),
+        ("style", 300, r"[\x00-\x1f\x7f]"),
+    ):
+        value = obj.get(key)
+        if isinstance(value, str) and value.strip() and len(value) <= limit and not re.search(controls, value):
+            fields[key] = value.strip()
+    return fields
+
+
+def event_metadata(event: dict) -> dict:
+    """Recover structured assistant metadata from completed CLI message events."""
+    item = event.get("item")
+    if event.get("type") != "item.completed" or not isinstance(item, dict) or item.get("type") != "agent_message":
+        return {}
+    raw = item.get("text")
+    if not isinstance(raw, str) or len(raw) > 16384:
+        return {}
+    try:
+        obj = json.loads(raw)
+    except ValueError:
+        return {}
+    if not isinstance(obj, dict):
+        return {}
+    if set(obj) <= {"plannedImagePrompt", "plannedStyle"}:
+        planned = metadata_fields({"imagePrompt": obj.get("plannedImagePrompt"), "style": obj.get("plannedStyle")})
+        return {key: planned[source] for key, source in (("plannedImagePrompt", "imagePrompt"), ("plannedStyle", "style")) if source in planned}
+    if set(obj) - {"concept", "imagePrompt", "style"}:
+        return {}
+    return metadata_fields(obj)
+
+
 def read_result(job: Path, image: Path) -> Result:
     path = job_file(job / "result.json", job)
     if not 2 <= path.stat().st_size <= 16384:
@@ -143,21 +184,11 @@ def read_result(job: Path, image: Path) -> Result:
         raise GenerationError("Malformed Codex metadata.") from None
     if not isinstance(obj, dict) or set(obj) - {"concept", "imagePrompt", "style"}:
         raise GenerationError("Unexpected Codex metadata properties.")
-    concept = obj.get("concept")
-    if (not isinstance(concept, str) or not concept.strip() or len(concept) > 600
-            or re.search(r"[\x00-\x1f\x7f]", concept)):
+    fields = metadata_fields(obj)
+    if "concept" not in fields:
         raise GenerationError("Invalid Codex concept.")
-    reported = obj.get("imagePrompt")
-    if (not isinstance(reported, str) or not reported.strip() or len(reported) > 4000
-            or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", reported)):
-        reported = None
-    # A compact description of the finished image's look, fed back as "already used".
-    style = obj.get("style")
-    if (not isinstance(style, str) or not style.strip() or len(style) > 300
-            or re.search(r"[\x00-\x1f\x7f]", style)):
-        style = None
-    return Result(job_file(image, job), concept.strip(), reported.strip() if reported else None,
-                  style.strip() if style else None)
+    return Result(job_file(image, job), fields.get("concept", FALLBACK_CONCEPT),
+                  fields.get("imagePrompt"), fields.get("style"))
 
 
 def prepare(runtime: Runtime, job: Path, refs: list[Path], director: str,
@@ -176,7 +207,7 @@ def prepare(runtime: Runtime, job: Path, refs: list[Path], director: str,
             raise GenerationError("Invalid staged image path.")
         relative.append(str(path.relative_to(job)))
     check_cancel(job)
-    for name in ("result.json", "wallpaper.png", "codex-schema.json"):
+    for name in ("result.json", "wallpaper.png", "codex-schema.json", "event-metadata.json"):
         if (job / name).exists() or (job / name).is_symlink():
             raise GenerationError("Stale Codex job output.")
     schema = {"type": "object", "properties": {"concept": {"type": "string"},
@@ -209,6 +240,13 @@ def prepare(runtime: Runtime, job: Path, refs: list[Path], director: str,
               "imagePrompt: the visual formulas already used. Do not reuse their medium or technique, palette, "
               "lighting or camera approach:\n"
               + json.dumps(recent, ensure_ascii=False)
+              + "\n\nBefore calling the image tool, choose an original visual medium and premise. "
+              "Translate the selected creative emphasis and visual novelty guidance into explicit visible "
+              "scene, treatment and composition choices in the actual image-tool prompt. "
+              "Do not merely mention the nudge label or reuse a familiar illustration style. "
+              "If possible, emit a standalone JSON progress message with plannedImagePrompt and plannedStyle "
+              "before the tool call (intent only, not a claim about the result). "
+              "After generation return final metadata reflecting the actual image. "
               + f"\n\nGenerate exactly one image with the native image tool. Use num_last_images_to_include={len(refs)} "
               "to reference all images attached to this fresh session. Leave referenced_image_paths unset. "
               "Keep its default save location. Do not copy files or use other tools. Return JSON with concept "
@@ -270,6 +308,7 @@ def run_process(args: list[str], prompt: str, job: Path, env: dict[str, str], ti
     protocol_error = False
     categories = {}
     errors = []
+    metadata = {}
 
     def drain_output() -> None:
         nonlocal session, protocol_error
@@ -282,6 +321,8 @@ def run_process(args: list[str], prompt: str, job: Path, env: dict[str, str], ti
                 except (ValueError, UnicodeError):
                     continue
                 kind = event.get("type")
+                if session and not protocol_error:
+                    metadata.update(event_metadata(event))
                 if kind == "thread.started":
                     try:
                         identity = thread_id(line)
@@ -360,6 +401,12 @@ def run_process(args: list[str], prompt: str, job: Path, env: dict[str, str], ti
             stop_owned(process)
         for t in threads:
             t.join(timeout=1)
+        if metadata and session and not protocol_error and not threads[0].is_alive():
+            try:
+                with (job / "event-metadata.json").open("x", encoding="utf-8") as file:
+                    json.dump(metadata, file, ensure_ascii=False)
+            except OSError:
+                pass  # The final result or owned raster may still be recoverable.
         for stream, thread in zip((process.stdout, process.stderr), threads):
             if not thread.is_alive():
                 stream.close()
@@ -371,10 +418,27 @@ def completed_result(runtime: Runtime, job: Path, thread: str, started: float) -
     with decode(image):
         pass
     # A missing or malformed final description must not discard an owned image.
-    try:
-        return read_result(job, image)
-    except (OSError, ValueError, GenerationError):
-        return Result(image, "ParallelLife wallpaper (Codex did not return a valid description).", None)
+    fields = {}
+    planned = {}
+    # Final metadata takes precedence field by field over earlier assistant reports.
+    for name in ("event-metadata.json", "result.json"):
+        try:
+            path = job_file(job / name, job)
+            if not 2 <= path.stat().st_size <= 16384:
+                continue
+            obj = json.loads(path.read_text(encoding="utf-8"))
+            allowed = {"concept", "imagePrompt", "style"}
+            if name == "event-metadata.json":
+                allowed |= {"plannedImagePrompt", "plannedStyle"}
+            if isinstance(obj, dict) and not set(obj) - allowed:
+                fields.update(metadata_fields(obj))
+                if name == "event-metadata.json":
+                    planned = metadata_fields({"imagePrompt": obj.get("plannedImagePrompt"), "style": obj.get("plannedStyle")})
+        except (OSError, ValueError, GenerationError):
+            continue
+    return Result(image, fields.get("concept", FALLBACK_CONCEPT),
+                  fields.get("imagePrompt"), fields.get("style"),
+                  planned.get("imagePrompt"), planned.get("style"))
 
 
 def retry_pause(job: Path, seconds: int) -> None:

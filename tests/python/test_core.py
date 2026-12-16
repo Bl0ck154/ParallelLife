@@ -203,6 +203,13 @@ class CoreTest(unittest.TestCase):
                          {"misses": {"creative.sexuality": 100}}, rolls=(99,99,99,99))
         self.assertEqual(aged["creativeMode"], "sexuality")
         self.assertEqual(aged["rotation"]["misses"]["creative.sexuality"], 0)
+        for roll, mode in ((0, "unhinged"), (10, "sexuality"), (18, "location"), (25, "occasion"), (32, "novelty")):
+            with self.subTest(mode=mode):
+                selected = direction("Director", date(2026, 6, 1), rolls=(roll,99,99,99))
+                self.assertEqual(selected["creativeMode"], mode)
+                self.assertIn("creative=" + mode, selected["text"])
+                self.assertIn("actual image-tool prompt", selected["text"])
+        self.assertNotIn("SELECTED CREATIVE EMPHASIS", summer["text"])
 
 
 if __name__ == "__main__":

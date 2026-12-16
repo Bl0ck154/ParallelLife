@@ -82,6 +82,24 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(recent[0]["style"], look)
         self.assertEqual(recent[0]["concept"], "Fresh concept")
 
+    def test_legacy_history_observations_and_planned_metadata_roundtrip(self):
+        self.assertEqual(self.invoke(), 0)
+        records = history_at(self.root)
+        records[0].pop("generation")
+        atomic_json(self.root / "history.json", records)
+        def planned(*args):
+            result = self.fake(*args)
+            return Result(result.image, result.concept, None, None, "Intended scene", "Intended ink")
+        self.assertEqual(self.invoke(job_id=str(uuid4()), generate=planned), 0)
+        self.assertIn("visualObserved", self.calls[-1][1][0])
+        self.assertNotIn("generation", history_at(self.root)[1])
+        self.assertEqual(self.invoke(job_id=str(uuid4())), 0)
+        entry = self.calls[-1][1][0]
+        self.assertEqual(entry["plannedImagePrompt"], "Intended scene")
+        self.assertEqual(entry["plannedStyle"], "Intended ink")
+        self.assertNotIn("style", entry)
+        self.assertNotIn("imagePrompt", entry)
+
     def test_changed_consent_no_call(self):
         Image.new("RGB", (80, 60), "green").save(self.reference)
         self.assertEqual(self.invoke(), 1)
@@ -313,6 +331,42 @@ class BridgeTest(unittest.TestCase):
         self.assertIn("style", schema["required"])
         self.assertIn("style", schema["properties"])
         self.assertIn("Also return style", prompt)
+        self.assertIn("actual image-tool prompt", prompt)
+
+    def test_partial_final_metadata_preserves_valid_fields(self):
+        runtime = Runtime(Path(sys.executable), self.home, "file", "codex-cli 0.163.0")
+        def fake(args, prompt, job, env, timeout):
+            folder = self.home / "generated_images" / self.id
+            folder.mkdir(parents=True)
+            Image.new("RGB", (80, 60), "blue").save(folder / "call_1.png")
+            (job / "event-metadata.json").write_text(json.dumps({"imagePrompt": "Earlier prompt", "style": "Earlier style"}))
+            (job / "result.json").write_text(json.dumps({"style": "Final style", "concept": None}))
+            return self.id
+        result = _native_protocol(runtime, self.job, [self.ref], "Director", [], (160,90), runner=fake)
+        self.assertEqual(result.style, "Final style")
+        self.assertEqual(result.image_prompt, "Earlier prompt")
+        self.assertIn("did not return a valid description", result.concept)
+
+    def test_planned_only_metadata_survives_missing_final_without_claiming_actual_style(self):
+        runtime = Runtime(Path(sys.executable), self.home, "file", "codex-cli 0.163.0")
+        def fake(args, prompt, job, env, timeout):
+            folder = self.home / "generated_images" / self.id
+            folder.mkdir(parents=True)
+            Image.new("RGB", (80, 60), "blue").save(folder / "call_1.png")
+            (job / "event-metadata.json").write_text(json.dumps({"plannedImagePrompt": "Plan", "plannedStyle": "Ink"}))
+            (job / "result.json").write_text("{broken")
+            raise ProcessFailure("timeout", None, self.id)
+        result = _native_protocol(runtime, self.job, [self.ref], "Director", [], (160,90), runner=fake)
+        self.assertIsNone(result.style)
+        self.assertIsNone(result.image_prompt)
+        self.assertEqual(result.planned_style, "Ink")
+        self.assertEqual(result.planned_image_prompt, "Plan")
+
+    def test_completed_agent_message_metadata_is_retained(self):
+        event = json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps({"style": "Ink wash", "imagePrompt": "Scene"})}})
+        script = "import sys; sys.stdin.read(); print(" + repr(self.line.decode()) + "); print(" + repr(event) + ")"
+        run_process([sys.executable, "-c", script], "", self.job, dict(os.environ), 10)
+        self.assertEqual(json.loads((self.job / "event-metadata.json").read_text()), {"style": "Ink wash", "imagePrompt": "Scene"})
 
     def test_subprocess_unicode_and_output_drain(self):
         script = ("import sys; data=sys.stdin.read(); assert data == 'hello \\u0416'; "

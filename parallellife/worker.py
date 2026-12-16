@@ -275,6 +275,13 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
         visual = guidance(observations[:4])
         creative["text"] += "\n\n" + visual["text"]
         recent = recent_context(context)
+        # Old records may lack both reported metadata and observed color statistics.
+        # Recover observations from managed images, without changing history on disk.
+        for record, entry in zip(context[:4], recent[:4]):
+            if "visualObserved" not in entry:
+                samples = history_signatures(queue if "queuedUtc" in record else archive, [record])
+                if samples:
+                    entry["visualObserved"] = samples[0]
         stage = "generation"
         started = time.monotonic()
         result = generate(job, refs, creative["text"], recent, size, settings["codexPath"])
@@ -301,6 +308,8 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
                                  "directorPrompt": creative["text"],
                                  "directorVersion": hashlib.sha256(director.encode()).hexdigest(),
                                  "reportedImagePrompt": result.image_prompt, "style": result.style,
+                                 "plannedImagePrompt": result.planned_image_prompt,
+                                 "plannedStyle": result.planned_style,
                                  "generationSeconds": duration,
                                  "referenceCount": len(refs), "displayWidth": size[0], "displayHeight": size[1]}}
         stage = "prepared image persistence"

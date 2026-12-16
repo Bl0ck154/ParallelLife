@@ -53,8 +53,19 @@ def recent_context(records: list[dict], limit: int = 30, prompts: int = 4) -> li
         style, prompt = generation.get("style"), generation.get("reportedImagePrompt")
         if isinstance(style, str) and style.strip():
             entry["style"] = style.strip()
-        elif index < prompts and isinstance(prompt, str) and prompt.strip():
+        if index < prompts and isinstance(prompt, str) and prompt.strip():
             entry["imagePrompt"] = prompt.strip()[:1600]
+        for report, planned, max_len in (("style", "plannedStyle", 300), ("imagePrompt", "plannedImagePrompt", 1600)):
+            value = generation.get(planned)
+            if index < prompts and report not in entry and isinstance(value, str) and value.strip():
+                entry[planned] = value.strip()[:max_len]
+        observed = generation.get("visualObserved")
+        if isinstance(observed, dict):
+            valid = {key: observed[key] for key, low, high in (
+                ("lightness", 0, 1), ("warmth", -1, 1), ("chroma", 0, 1))
+                if type(observed.get(key)) in (int, float) and low <= observed[key] <= high}
+            if valid:
+                entry["visualObserved"] = valid
         result.append(entry)
     return result
 
