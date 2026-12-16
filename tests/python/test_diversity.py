@@ -52,14 +52,22 @@ class RecentContextTest(unittest.TestCase):
         records = [self.record(f"Scene {i}", style=f"Style {i}", reportedImagePrompt="long prompt") for i in range(6)]
         result = recent_context(records)
         self.assertEqual([r["style"] for r in result], [f"Style {i}" for i in range(6)])
-        self.assertTrue(all("imagePrompt" not in r for r in result))
-        self.assertEqual(set(result[0]), {"concept", "favorite", "rating", "style"})
+        self.assertEqual([r.get("imagePrompt") for r in result], ["long prompt"] * 4 + [None, None])
+        self.assertEqual(set(result[0]), {"concept", "favorite", "rating", "style", "imagePrompt"})
 
     def test_legacy_records_fall_back_to_prompt_for_newest_few_only(self):
         records = [self.record(f"Scene {i}", reportedImagePrompt="x" * 2000) for i in range(6)]
         result = recent_context(records)
         self.assertEqual([len(r.get("imagePrompt", "")) for r in result], [1600] * 4 + [0, 0])
         self.assertTrue(all("style" not in r for r in result))
+
+    def test_observed_style_fallback_is_not_reported_style(self):
+        record = self.record("Scene", style=None, reportedImagePrompt=None,
+                             visualObserved={"lightness": .2, "warmth": -.3, "chroma": .4})
+        entry = recent_context([record])[0]
+        self.assertEqual(entry["visualObserved"], record["generation"]["visualObserved"])
+        self.assertNotIn("style", entry)
+        self.assertNotIn("imagePrompt", entry)
 
     def test_records_without_generation_data_and_limit(self):
         records = [{"concept": f"Scene {i}", "favorite": True, "rating": "like"} for i in range(40)]

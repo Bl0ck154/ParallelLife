@@ -313,6 +313,27 @@ class BridgeTest(unittest.TestCase):
         self.assertIn("style", schema["required"])
         self.assertIn("style", schema["properties"])
         self.assertIn("Also return style", prompt)
+        self.assertIn("actual image-tool prompt", prompt)
+
+    def test_partial_final_metadata_preserves_valid_fields(self):
+        runtime = Runtime(Path(sys.executable), self.home, "file", "codex-cli 0.163.0")
+        def fake(args, prompt, job, env, timeout):
+            folder = self.home / "generated_images" / self.id
+            folder.mkdir(parents=True)
+            Image.new("RGB", (80, 60), "blue").save(folder / "call_1.png")
+            (job / "event-metadata.json").write_text(json.dumps({"imagePrompt": "Earlier prompt", "style": "Earlier style"}))
+            (job / "result.json").write_text(json.dumps({"style": "Final style", "concept": None}))
+            return self.id
+        result = _native_protocol(runtime, self.job, [self.ref], "Director", [], (160,90), runner=fake)
+        self.assertEqual(result.style, "Final style")
+        self.assertEqual(result.image_prompt, "Earlier prompt")
+        self.assertIn("did not return a valid description", result.concept)
+
+    def test_completed_agent_message_metadata_is_retained(self):
+        event = json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps({"style": "Ink wash", "imagePrompt": "Scene"})}})
+        script = "import sys; sys.stdin.read(); print(" + repr(self.line.decode()) + "); print(" + repr(event) + ")"
+        run_process([sys.executable, "-c", script], "", self.job, dict(os.environ), 10)
+        self.assertEqual(json.loads((self.job / "event-metadata.json").read_text()), {"style": "Ink wash", "imagePrompt": "Scene"})
 
     def test_subprocess_unicode_and_output_drain(self):
         script = ("import sys; data=sys.stdin.read(); assert data == 'hello \\u0416'; "
