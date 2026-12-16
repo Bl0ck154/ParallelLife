@@ -308,6 +308,8 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
                                  "directorPrompt": creative["text"],
                                  "directorVersion": hashlib.sha256(director.encode()).hexdigest(),
                                  "reportedImagePrompt": result.image_prompt, "style": result.style,
+                                 "plannedImagePrompt": result.planned_image_prompt,
+                                 "plannedStyle": result.planned_style,
                                  "generationSeconds": duration,
                                  "referenceCount": len(refs), "displayWidth": size[0], "displayHeight": size[1]}}
         stage = "prepared image persistence"

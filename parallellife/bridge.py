@@ -76,6 +76,8 @@ class Result:
     concept: str
     image_prompt: str | None
     style: str | None = None
+    planned_image_prompt: str | None = None
+    planned_style: str | None = None
 
 
 def check_cancel(job: Path) -> None:
@@ -162,12 +164,17 @@ def event_metadata(event: dict) -> dict:
         obj = json.loads(raw)
     except ValueError:
         return {}
-    if not isinstance(obj, dict) or set(obj) - {"concept", "imagePrompt", "style"}:
+    if not isinstance(obj, dict):
+        return {}
+    if set(obj) <= {"plannedImagePrompt", "plannedStyle"}:
+        planned = metadata_fields({"imagePrompt": obj.get("plannedImagePrompt"), "style": obj.get("plannedStyle")})
+        return {key: planned[source] for key, source in (("plannedImagePrompt", "imagePrompt"), ("plannedStyle", "style")) if source in planned}
+    if set(obj) - {"concept", "imagePrompt", "style"}:
         return {}
     return metadata_fields(obj)
 
 
-def read_result(job: Path, image: Path, *, partial: bool = False) -> Result:
+def read_result(job: Path, image: Path) -> Result:
     path = job_file(job / "result.json", job)
     if not 2 <= path.stat().st_size <= 16384:
         raise GenerationError("Invalid Codex metadata size.")
@@ -178,7 +185,7 @@ def read_result(job: Path, image: Path, *, partial: bool = False) -> Result:
     if not isinstance(obj, dict) or set(obj) - {"concept", "imagePrompt", "style"}:
         raise GenerationError("Unexpected Codex metadata properties.")
     fields = metadata_fields(obj)
-    if "concept" not in fields and not partial:
+    if "concept" not in fields:
         raise GenerationError("Invalid Codex concept.")
     return Result(job_file(image, job), fields.get("concept", FALLBACK_CONCEPT),
                   fields.get("imagePrompt"), fields.get("style"))
@@ -237,8 +244,9 @@ def prepare(runtime: Runtime, job: Path, refs: list[Path], director: str,
               "Translate the selected creative emphasis and visual novelty guidance into explicit visible "
               "scene, treatment and composition choices in the actual image-tool prompt. "
               "Do not merely mention the nudge label or reuse a familiar illustration style. "
-              "If possible, emit a standalone JSON agent message containing the intended imagePrompt and style "
-              "before the tool call, then return the final metadata reflecting the actual image after generation. "
+              "If possible, emit a standalone JSON progress message with plannedImagePrompt and plannedStyle "
+              "before the tool call (intent only, not a claim about the result). "
+              "After generation return final metadata reflecting the actual image. "
               + f"\n\nGenerate exactly one image with the native image tool. Use num_last_images_to_include={len(refs)} "
               "to reference all images attached to this fresh session. Leave referenced_image_paths unset. "
               "Keep its default save location. Do not copy files or use other tools. Return JSON with concept "
@@ -411,6 +419,7 @@ def completed_result(runtime: Runtime, job: Path, thread: str, started: float) -
         pass
     # A missing or malformed final description must not discard an owned image.
     fields = {}
+    planned = {}
     # Final metadata takes precedence field by field over earlier assistant reports.
     for name in ("event-metadata.json", "result.json"):
         try:
@@ -418,12 +427,18 @@ def completed_result(runtime: Runtime, job: Path, thread: str, started: float) -
             if not 2 <= path.stat().st_size <= 16384:
                 continue
             obj = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(obj, dict) and not set(obj) - {"concept", "imagePrompt", "style"}:
+            allowed = {"concept", "imagePrompt", "style"}
+            if name == "event-metadata.json":
+                allowed |= {"plannedImagePrompt", "plannedStyle"}
+            if isinstance(obj, dict) and not set(obj) - allowed:
                 fields.update(metadata_fields(obj))
+                if name == "event-metadata.json":
+                    planned = metadata_fields({"imagePrompt": obj.get("plannedImagePrompt"), "style": obj.get("plannedStyle")})
         except (OSError, ValueError, GenerationError):
             continue
     return Result(image, fields.get("concept", FALLBACK_CONCEPT),
-                  fields.get("imagePrompt"), fields.get("style"))
+                  fields.get("imagePrompt"), fields.get("style"),
+                  planned.get("imagePrompt"), planned.get("style"))
 
 
 def retry_pause(job: Path, seconds: int) -> None:

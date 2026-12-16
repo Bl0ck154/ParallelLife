@@ -69,6 +69,15 @@ class RecentContextTest(unittest.TestCase):
         self.assertNotIn("style", entry)
         self.assertNotIn("imagePrompt", entry)
 
+    def test_plans_are_labeled_and_never_override_reports(self):
+        entries = recent_context([self.record("Scene", plannedStyle="Ink", plannedImagePrompt="Plan"),
+                                  self.record("Other", style="Photo", reportedImagePrompt="Actual", plannedStyle="Ink", plannedImagePrompt="Plan")])
+        self.assertEqual(entries[0]["plannedStyle"], "Ink")
+        self.assertEqual(entries[0]["plannedImagePrompt"], "Plan")
+        self.assertNotIn("style", entries[0])
+        self.assertNotIn("plannedStyle", entries[1])
+        self.assertNotIn("plannedImagePrompt", entries[1])
+
     def test_records_without_generation_data_and_limit(self):
         records = [{"concept": f"Scene {i}", "favorite": True, "rating": "like"} for i in range(40)]
         records[1]["generation"] = "unexpected"
