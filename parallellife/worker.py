@@ -271,10 +271,12 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
             raise ValueError("Invalid display dimensions.")
         director = director_file.read_text(encoding="utf-8-sig")
         prior = context[0].get("creativeRotation") if context else None
-        creative = direction(director, datetime.now().date(), prior)
-        visual = guidance(observations[:4])
-        creative["text"] += "\n\n" + visual["text"]
         recent = recent_context(context)
+        creative = direction(director, datetime.now().date(), prior)
+        recent_styles = [entry.get("style") or entry.get("plannedStyle")
+                         for entry in recent if entry.get("style") or entry.get("plannedStyle")]
+        visual = guidance(observations[:4], recent_styles=recent_styles)
+        creative["text"] += "\n\n" + visual["text"]
         # Old records may lack both reported metadata and observed color statistics.
         # Recover observations from managed images, without changing history on disk.
         for record, entry in zip(context[:4], recent[:4]):

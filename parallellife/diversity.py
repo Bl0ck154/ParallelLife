@@ -70,7 +70,7 @@ def recent_context(records: list[dict], limit: int = 30, prompts: int = 4) -> li
     return result
 
 
-def guidance(recent: list[dict[str, float]], *, rng=None) -> dict:
+def guidance(recent: list[dict[str, float]], *, recent_styles: list[str] | None = None, rng=None) -> dict:
     """Continuous exploratory controls, biased away from the latest visual cluster."""
     rng = rng or random.SystemRandom()
     baseline = {key: mean(x[key] for x in recent) for key in ("lightness", "warmth", "chroma")} if recent else None
@@ -88,6 +88,21 @@ def guidance(recent: list[dict[str, float]], *, rng=None) -> dict:
         "chroma": round(rng.uniform(.38,.60) if vivid else rng.uniform(.08,.27), 2),
         "horizontalEmphasis": round(rng.uniform(.08,.92), 2),
     }
+    styles = [style.lower() for style in (recent_styles or []) if isinstance(style, str) and style.strip()]
+    illustrated_words = ("illustrat", "gouache", "pastel", "paper", "vellum", "stained-glass",
+                         "cyanotype", "painterly", "woodcut", "screenprint", "collage", "fantasy")
+    illustrated_cluster = sum(any(word in style for word in illustrated_words) for style in styles) >= 2
+    style_break = (
+        "STYLE BREAK: the recent wallpapers form an illustrated fantasy cluster. Choose a materially "
+        "different rendering family for this image, such as observational photography, documentary realism, "
+        "restrained monochrome graphic design, clean geometric 3D, or an austere ink-based treatment. "
+        "Do not use painterly illustration, steampunk ornament, stained glass, paper diorama, glowing fantasy "
+        "architecture or a look-alike variant of the recent cluster. The subject remains completely open."
+        if illustrated_cluster else
+        "STYLE BREAK: choose a rendering medium and surface treatment that is visibly unlike the recent "
+        "wallpapers. Consider a different level of realism, material, texture and camera language. Do not "
+        "hide a repeated illustration formula behind a new subject."
+    )
     text = (
         "VISUAL NOVELTY: the subject and setting are completely open, but do not recycle the visual "
         "formula of recent wallpapers. Invent a fundamentally different visual language and story. "
@@ -103,6 +118,8 @@ def guidance(recent: list[dict[str, float]], *, rng=None) -> dict:
         "Do not substitute a different backdrop into the same portrait formula. "
         "Do not habitually reserve the whole left side as dark negative space. "
         "Keep recognizable identity and practical desktop readability. These are exploratory directions, "
-        "not a prescribed genre or fixed scenario; choose the specific visual approach yourself."
+        "not a prescribed genre or fixed scenario; choose the specific visual approach yourself.\n\n"
+        + style_break
     )
-    return {"target": target, "recentMean": baseline, "sampleCount": len(recent), "text": text}
+    return {"target": target, "recentMean": baseline, "sampleCount": len(recent),
+            "styleBreak": illustrated_cluster, "text": text}

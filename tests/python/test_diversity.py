@@ -34,6 +34,15 @@ class VisualDiversityTest(unittest.TestCase):
         self.assertLess(result["target"]["warmth"], 0)
         self.assertLess(result["target"]["chroma"], .3)
 
+    def test_illustrated_style_cluster_requests_a_material_break(self):
+        result = guidance([], recent_styles=[
+            "Detailed gouache-style illustration in cobalt and lilac",
+            "Hand-cut paper diorama with bright fantasy architecture",
+        ], rng=random.Random(3))
+        self.assertTrue(result["styleBreak"])
+        self.assertIn("STYLE BREAK", result["text"])
+        self.assertIn("observational photography", result["text"])
+
     def test_no_history_still_varies_and_ignores_outside_files(self):
         results = [guidance([],rng=random.Random(i))["target"] for i in range(30)]
         self.assertTrue(any(x["lightness"]>.6 for x in results))
