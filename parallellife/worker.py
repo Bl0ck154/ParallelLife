@@ -188,6 +188,23 @@ def clear_job(job: Path, *, keep_marker: bool = False) -> None:
         shutil.rmtree(job)
 
 
+def save_feedback(root: Path, feedback_id: str, action: str, *, toggle: bool = False) -> None:
+    """Save a rating under the same cross-process lock as generation, without generating or pruning."""
+    ident = canonical_id(feedback_id)
+    if action not in ("like", "dislike", "clear", "favorite", "unfavorite"):
+        raise ValueError("Invalid feedback action.")
+    with worker_lock(root):
+        history = history_at(root)
+        record = next((r for r in history if r["id"] == ident), None)
+        if record is None:
+            raise ValueError("Wallpaper is no longer in history.")
+        if action in ("favorite", "unfavorite"):
+            record["favorite"] = not record["favorite"] if toggle and action == "favorite" else action == "favorite"
+        else:
+            record["rating"] = None if action == "clear" or (toggle and record["rating"] == action) else action
+        atomic_json(root / "history.json", history)
+
+
 def retain(records: list[dict], limit: int, current: str) -> list[dict]:
     return [r for i, r in enumerate(sorted(records, key=timestamp, reverse=True))
             if i < limit or r["favorite"] or r["id"] == current]
@@ -258,9 +275,15 @@ def run(root: Path, *, director_file: Path, generate, display_size, apply_wallpa
     job_id = canonical_id(job_id) if job_id else str(uuid4())
     directory(root)
     try:
+        if mode == "feedback":
+            try:
+                save_feedback(root, feedback_id, rating)
+            except (ValueError, KeyError, TypeError):
+                return 1
+            return 0
         with worker_lock(root):
             return _locked(root, director_file, generate, display_size, apply_wallpaper,
-                           mode, job_id, feedback_id, rating)
+                           mode, job_id)
     except Busy:
         return 0 if mode == "scheduled" else 1
     except OSError:
@@ -268,13 +291,13 @@ def run(root: Path, *, director_file: Path, generate, display_size, apply_wallpa
 
 
 def _locked(root, director_file, generate, display_size, apply_wallpaper,
-            mode, job_id, feedback_id, rating):
+            mode, job_id):
     previous = ""
     job = None
     archived = None
     applied = False
     stage = "settings"
-    status_owned = mode != "feedback"
+    status_owned = True
     recovery_pending = False
 
     def status(state, message, image):
@@ -357,20 +380,6 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
         stage = "history"
         history = history_at(root)
         previous = history[0]["imageFile"] if history else ""
-        if mode == "feedback":
-            ident = canonical_id(feedback_id)
-            records = [r for r in history if r["id"] == ident]
-            if len(records) != 1 or rating not in ("like", "dislike", "clear", "favorite", "unfavorite"):
-                return 1
-            r = records[0]
-            if rating in ("favorite", "unfavorite"):
-                r["favorite"] = rating == "favorite"
-            else:
-                r["rating"] = None if rating == "clear" else rating
-            kept = retain(history, settings["maxHistory"], history[0]["id"])
-            atomic_json(root / "history.json", kept)
-            remove_old(root / "wallpapers", history, kept)
-            return 0
         due_now = mode != "scheduled" or due(settings, history, utcnow())
         queue, jobs, archive = root / "queue", root / "jobs", root / "wallpapers"
         queued = prepared_at(queue, jobs, history)

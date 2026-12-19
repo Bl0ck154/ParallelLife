@@ -45,8 +45,16 @@ def recent_context(records: list[dict], limit: int = 30, prompts: int = 4) -> li
     Captions deliberately avoid style words, so without this the model cannot see that
     yesterday's image was, say, a warm screen print. Records made before styles were
     reported fall back to their image prompt, for the newest few only."""
+    # Retain the newest prompt-bearing entries; use spare neutral slots for older
+    # explicit ratings instead of silently forgetting feedback on archived images.
+    selected = records[:limit]
+    slots = [i for i in range(len(selected) - 1, prompts - 1, -1)
+             if selected[i].get("rating") not in ("like", "dislike")]
+    older = [r for r in records[limit:] if r.get("rating") in ("like", "dislike")][:len(slots)]
+    dropped = set(slots[:len(older)])
+    selected = [r for i, r in enumerate(selected) if i not in dropped] + older
     result = []
-    for index, record in enumerate(records[:limit]):
+    for index, record in enumerate(selected):
         entry = {key: record.get(key) for key in ("concept", "favorite", "rating")}
         generation = record.get("generation")
         generation = generation if isinstance(generation, dict) else {}

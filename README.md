@@ -19,7 +19,9 @@ python -m pip install -r requirements.txt
 - **Windows:** double-click `Start.vbs` (or `StartPython.pyw`); the launcher opens the Python interface, not WinForms, without keeping a console window. It prefers a checkout-local .venv, otherwise installed Python. `Start.cmd` is a compatibility shortcut and Windows may briefly show a command window when opening a batch file. For a fully console-free launch use `Start.vbs` directly. A terminal you opened yourself is not closed or hidden by the app. Background Codex and scheduler commands are started without a console.
 - **macOS / Linux:** run `python3 -m parallellife` from the checkout (use the same Python environment that installed the dependencies).
 
-The UI reads the existing gallery and provides a full-window proportional wallpaper preview. Home, Gallery, Settings and full Preview are internal pages in one window. Gallery separates overview, generation fields and prompts. Returning Home restores the same preview geometry. No personal data is migrated or deleted.
+The UI reads the existing gallery and provides a proportional wallpaper preview. Home, Gallery and Settings are internal pages in one window; Open in viewer opens the original image with the system viewer.
+
+**Feedback:** thumbs up and thumbs down are mutually exclusive preference signals for future image generation; click the active thumb again to clear it. The star independently pins a wallpaper against automatic history cleanup. Clicking it again removes that protection without deleting the image immediately. Ratings are saved locally without starting a generation or changing the wallpaper. Already prepared wallpapers are reused; feedback applies to new generation, not previously generated images.
 
 ## Check Codex
 

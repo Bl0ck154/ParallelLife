@@ -24,7 +24,7 @@ from . import updater
 from .doctor import diagnose, synthetic_image
 from .desktop import DesktopError, copy_wallpaper_image
 from .state import consent_matches, fingerprint, plain, read_settings
-from .worker import atomic_json, directory, history_at
+from .worker import atomic_json, directory, history_at, save_feedback
 from .ui_model import import_references, references, gallery_image, diagnostic_summary, image_prompt, caption_meta
 from .schedule import configure, current_plan, windows_schedule, schedule_summary, ScheduleError
 
@@ -125,6 +125,7 @@ class App:
         self.recheck_pending = False
         self.records = []
         self.gallery_snapshot = None
+        self.gallery_selected_id = None
         self.selected = None
         self.photo = None
         self.loaded_path = None
@@ -315,6 +316,8 @@ class App:
             active = (key == "favorite" and favorite) or key == rating
             button.configure(**self.rating_look(key, active),
                              state="normal" if self.selected and not busy else "disabled")
+        if self.current_page == "gallery":
+            self.gallery()
 
     def rating_look(self, key, active):
         """Button options for a rating toggle: colour emoji when available, faded until chosen."""
@@ -443,9 +446,18 @@ class App:
             button.configure(style="ActiveNav.TButton" if key == name else "Nav.TButton")
 
     def gallery(self):
-        if "gallery" in self.pages and self.gallery_snapshot == self.records:
-            self.show_page("gallery")
-            return
+        if "gallery" in self.pages:
+            panel = self.pages["gallery"]
+            # Ratings do not change the image list. Update the existing widgets in place.
+            old_keys = [(r["id"], r["imageFile"]) for r in self.gallery_snapshot]
+            new_keys = [(r["id"], r["imageFile"]) for r in self.records]
+            if old_keys == new_keys:
+                if self.gallery_snapshot != self.records or panel.feedback_busy != (self.process is not None):
+                    panel.sync_records(self.records)
+                    self.gallery_snapshot = list(self.records)
+                if self.current_page != "gallery":
+                    self.show_page("gallery")
+                return
         if "gallery" in self.pages:
             self.pages["gallery"].destroy()
         self.gallery_snapshot = list(self.records)
@@ -487,6 +499,12 @@ class App:
         list_canvas.bind("<MouseWheel>", lambda e: list_canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
         panel.thumbnails = []
         cards = []
+        def card_text(record):
+            concept = record["concept"]
+            title = concept[:34].rstrip() + ("…" if len(concept) > 34 else "")
+            marks = ("★" if record["favorite"] else "") + {"like": " 👍", "dislike": " 👎"}.get(record["rating"], "")
+            date = caption_meta(record).split("   ·   ")[0].split(",")[0]
+            return f"{title}\n{date}  {marks}".rstrip()
         for i, record in enumerate(records):
             thumb = None
             try:
@@ -495,11 +513,7 @@ class App:
                 panel.thumbnails.append(thumb)
             except (OSError, ValueError):
                 pass
-            concept = record["concept"]
-            title = concept[:34].rstrip() + ("…" if len(concept) > 34 else "")
-            marks = ("★ " if record["favorite"] else "") + {"like": "♥ ", "dislike": "✗ "}.get(record["rating"], "")
-            date = caption_meta(record).split("   ·   ")[0].split(",")[0]
-            card = tk.Button(items, text=f"{title}\n{marks}{date}",
+            card = tk.Button(items, text=card_text(record),
                              compound="left", anchor="w", justify="left", wraplength=150,
                              relief="flat", borderwidth=0, padx=8, pady=6,
                              bg="#ffffff", fg=self.palette["ink"], activebackground=self.palette["soft"], highlightthickness=1, highlightbackground=self.palette["line"],
@@ -522,6 +536,8 @@ class App:
             return records[index] if 0 <= index < len(records) else None
         def select(index):
             selected_index.set(index)
+            record = selected()
+            self.gallery_selected_id = record["id"] if record else None
             for i, card in enumerate(cards):
                 card.configure(bg=self.palette["soft"] if i == index else "#ffffff")
             change()
@@ -541,18 +557,27 @@ class App:
                 preview.create_image(w//2, h//2, image=preview.photo)
             except (OSError, ValueError):
                 preview.create_text(w//2,h//2,text="No wallpaper selected",fill=self.palette["muted"])
-        def change(_=None):
+        def change(*, redraw=True):
             record = selected()
-            draw()
-            if not record:
-                return
-            caption.configure(text=record["concept"])
-            meta.configure(text=caption_meta(record))
-            copy_button.configure(state="normal" if image_prompt(record) else "disabled")
+            if redraw:
+                draw()
+            panel.feedback_busy = self.process is not None
+            if record:
+                caption.configure(text=record["concept"])
+                # Rating state is already conveyed by the buttons, not a second variable-length label.
+                meta.configure(text="   ·   ".join(caption_meta(record).split("   ·   ")[:2]))
+            copy_button.configure(state="normal" if record and image_prompt(record) else "disabled")
             for key, button in rate_buttons.items():
-                active = (key == "favorite" and record["favorite"]) or record.get("rating") == key
+                active = bool(record and ((key == "favorite" and record["favorite"]) or record.get("rating") == key))
                 button.configure(**self.rating_look(key, active),
-                                 state="normal" if self.process is None else "disabled")
+                                 state="normal" if record and not panel.feedback_busy else "disabled")
+        def sync_records(updated):
+            for i, record in enumerate(updated):
+                if records[i] != record:
+                    cards[i].configure(text=card_text(record))
+            records[:] = updated
+            change(redraw=False)
+        panel.sync_records = sync_records
         def export():
             record = selected()
             if not record:
@@ -591,9 +616,10 @@ class App:
         preview.bind("<Configure>", draw)
         preview.bind("<Button-3>", lambda e: self.image_menu(e, selected()))
         if records:
-            select(0)
+            select(next((i for i, r in enumerate(records) if r["id"] == self.gallery_selected_id), 0))
         else:
             caption.configure(text="No wallpapers yet.")
+            change(redraw=False)
         self.show_page("gallery")
 
     def save_settings(self, values):
@@ -1000,16 +1026,15 @@ class App:
 
     def feedback(self, rating, record=None):
         record = record or self.selected
-        if not record:
+        if not record or self.installing_update or self.process is not None:
             return
-        if rating == "favorite" and record["favorite"]:
-            rating = "unfavorite"
-        elif rating in ("like", "dislike") and record.get("rating") == rating:
-            rating = "clear"
         try:
-            self.start_worker("feedback", "--feedback-id", record["id"], "--rating", rating)
-        except OSError:
-            self.alert("Could not launch the feedback worker.")
+            save_feedback(self.root, record["id"], rating, toggle=True)
+        except Busy:
+            self.alert("A wallpaper is being prepared. Try rating it again when generation finishes.")
+        except (OSError, ValueError, KeyError, TypeError):
+            self.alert("Could not save your rating.")
+        self.refresh()
 
     def cancel(self):
         if self.job_id and self.process and self.process.poll() is None:
@@ -1070,8 +1095,6 @@ class App:
                 self.update_result.automatic is True and self.auto_update.get() and not self.update_busy and self.update_idle()
                 and self.current_page == "home" and time.monotonic() - self.last_interaction >= 10):
             self.install_update()
-        if self.current_page == "gallery" and self.gallery_snapshot != self.records:
-            self.gallery()
         self.poll_after = self.window.after(750, self.poll)
 
 

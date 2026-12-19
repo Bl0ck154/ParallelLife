@@ -10,7 +10,7 @@ Use %LOCALAPPDATA%/ParallelLife on Windows, Library/Application Support/Parallel
 - history.json: successful wallpaper records (id, createdUtc, concept, imageFile, favorite, rating, width, height; optional creativeRotation and generation details).
 - status.json: jobId, state, message, updatedUtc, wallpaperFile. States idle/running/succeeded/failed/cancelled. No raw CLI logs or credentials.
 
-The UI owns settings; one worker owns history, queue and status. Atomic state writes; retain current and favorite records. Cancel only the requested job with its cancel.request marker. Never delete outside managed paths.
+The UI owns settings; generation and short feedback transactions share the existing exclusive worker lock for history writes. Feedback changes only rating/favorite metadata, never generation status or queue; unpinning does not prune until the next successful installation. Atomic state writes; retain current and favorite records. Cancel only the requested job with its cancel.request marker. Never delete outside managed paths.
 
 ## Shared entrypoints
 python -m parallellife opens the UI. The worker accepts --mode manual|scheduled|feedback, --data-root, optional --job-id, and feedback --feedback-id/--rating. Exit 0 success/legitimate skip, 1 failure, 2 cancellation. Scheduled work respects saved due times, avoids backlog and checks for updates after the worker finishes. Manual and scheduled jobs use the same process lock. Desktop and scheduler adapters are platform-specific, not alternate worker implementations.

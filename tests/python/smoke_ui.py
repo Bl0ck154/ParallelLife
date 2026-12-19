@@ -1,5 +1,6 @@
 """Actual Tk construction against synthetic, isolated data. No Codex or desktop calls."""
 from pathlib import Path
+from contextlib import nullcontext
 import tempfile
 from uuid import uuid4
 from unittest.mock import patch
@@ -22,9 +23,14 @@ def main():
         wallpapers.mkdir()
         ident = str(uuid4())
         Image.new("RGB", (320, 180), "blue").save(wallpapers / (ident + ".jpg"))
+        older = str(uuid4())
+        Image.new("RGB", (320, 180), "red").save(wallpapers / (older + ".jpg"))
         atomic_json(root / "history.json", [{"id":ident,"createdUtc":"2026-11-29T00:00:00Z",
                     "concept":"Synthetic UI smoke","imageFile":ident + ".jpg","favorite":False,
-                    "rating":None,"width":320,"height":180}])
+                    "rating":None,"width":320,"height":180},
+                    {"id":older,"createdUtc":"2026-11-28T00:00:00Z",
+                     "concept":"Older synthetic wallpaper","imageFile":older + ".jpg","favorite":False,
+                     "rating":None,"width":320,"height":180}])
         before = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
         calls = []
         def fake(explicit):
@@ -103,6 +109,28 @@ def main():
                 with patch("parallellife.ui.open_folder") as viewer:
                     viewers[0].invoke()
                     viewer.assert_called_once_with(wallpapers / (ident + ".jpg"))
+                # Rate a non-current wallpaper without destroying the gallery or changing selection.
+                panel = app.pages["gallery"]
+                cards = [w for w in gallery_widgets if isinstance(w, tk.Button)]
+                assert len(cards) == 2
+                cards[1].invoke()
+                window.update_idletasks()
+                size = (previews[0].winfo_width(), previews[0].winfo_height())
+                photo = previews[0].photo
+                with patch("parallellife.worker.worker_lock", return_value=nullcontext()), \
+                        patch("parallellife.ui.subprocess.Popen", side_effect=AssertionError("feedback spawned a process")):
+                    for rating in ("like", "dislike", "favorite", "dislike", "favorite"):
+                        app.feedback(rating, next(r for r in app.records if r["id"] == older))
+                        window.update_idletasks()
+                        assert app.process is None and app.pages["gallery"] is panel
+                        assert app.gallery_selected_id == older
+                        assert previews[0].photo is photo
+                        assert (previews[0].winfo_width(), previews[0].winfo_height()) == size
+                        assert not app.status.winfo_manager()
+                assert next(r for r in app.records if r["id"] == older)["rating"] is None
+                with patch("parallellife.ui.open_folder") as viewer:
+                    viewers[0].invoke()
+                    viewer.assert_called_once_with(wallpapers / (older + ".jpg"))
                 app.navigate("home")
                 window.update_idletasks()
                 assert app.current_page == "home"

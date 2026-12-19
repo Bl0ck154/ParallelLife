@@ -15,7 +15,7 @@ from parallellife.bridge import (Cancelled, GenerationError, ProcessFailure, Res
                                  generate, prepare, read_result, run_process, thread_id)
 from parallellife.runtime import Runtime
 from parallellife.state import fingerprint
-from parallellife.worker import atomic_json, history_at, run, worker_lock, wallpaper_file_id, wallpaper_filename
+from parallellife.worker import atomic_json, history_at, run, worker_lock, wallpaper_file_id, wallpaper_filename, save_feedback
 
 
 class WorkerTest(unittest.TestCase):
@@ -254,8 +254,32 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(self.invoke(job_id=str(uuid4())), 0)
         self.assertEqual(len(history_at(self.root)), 2)
         self.assertEqual(self.invoke(mode="feedback", feedback_id=self.job, rating="unfavorite"), 0)
+        # Unpinning is not a delete command. Normal retention runs at next installation.
+        self.assertEqual(len(history_at(self.root)), 2)
+        self.assertTrue(list((self.root / "wallpapers").glob("*" + self.job + ".jpg")))
+        self.assertEqual(self.invoke(job_id=str(uuid4())), 0)
         self.assertEqual(len(history_at(self.root)), 1)
         self.assertFalse(list((self.root / "wallpapers").glob("*" + self.job + ".jpg")))
+
+    def test_feedback_toggle_is_atomic_local_and_used_by_generation(self):
+        self.assertEqual(self.invoke(), 0)
+        status_before = self.status()
+        save_feedback(self.root, self.job, "like", toggle=True)
+        self.assertEqual(history_at(self.root)[0]["rating"], "like")
+        save_feedback(self.root, self.job, "dislike", toggle=True)
+        save_feedback(self.root, self.job, "favorite", toggle=True)
+        record = history_at(self.root)[0]
+        self.assertEqual(record["rating"], "dislike")
+        self.assertTrue(record["favorite"])
+        save_feedback(self.root, self.job, "dislike", toggle=True)
+        self.assertIsNone(history_at(self.root)[0]["rating"])
+        save_feedback(self.root, self.job, "like", toggle=True)
+        self.assertEqual(self.status(), status_before)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(self.applied), 1)
+        self.assertEqual(self.invoke(job_id=str(uuid4())), 0)
+        self.assertEqual(self.calls[-1][1][0]["rating"], "like")
+        self.assertTrue(self.calls[-1][1][0]["favorite"])
 
 
 class BridgeTest(unittest.TestCase):

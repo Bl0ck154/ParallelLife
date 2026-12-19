@@ -87,6 +87,16 @@ class RecentContextTest(unittest.TestCase):
         self.assertNotIn("plannedStyle", entries[1])
         self.assertNotIn("plannedImagePrompt", entries[1])
 
+    def test_old_explicit_ratings_reach_model_within_existing_context_budget(self):
+        records = [self.record(f"Scene {i}", style=f"Style {i}") for i in range(40)]
+        records[37]["rating"] = "dislike"
+        records[38]["rating"] = "like"
+        result = recent_context(records)
+        self.assertEqual(len(result), 30)
+        self.assertEqual([r["concept"] for r in result[:4]], [f"Scene {i}" for i in range(4)])
+        self.assertEqual([(r["concept"], r["rating"]) for r in result[-2:]],
+                         [("Scene 37", "dislike"), ("Scene 38", "like")])
+
     def test_records_without_generation_data_and_limit(self):
         records = [{"concept": f"Scene {i}", "favorite": True, "rating": "like"} for i in range(40)]
         records[1]["generation"] = "unexpected"
