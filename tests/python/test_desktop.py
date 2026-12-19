@@ -1,12 +1,14 @@
 import os
+import ctypes
+import struct
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from parallellife.desktop import (DesktopError, apply_wallpaper, display_size, gnome_wallpaper,
-                                  linux_size, mac_wallpaper, mutter_size)
+                                  linux_size, mac_wallpaper, mutter_size, copy_wallpaper_image)
 
 
 class DesktopTest(unittest.TestCase):
@@ -17,6 +19,34 @@ class DesktopTest(unittest.TestCase):
         self.image = self.root / "wall paper ' Ж.jpg"
         self.image.write_bytes(b"fixture")
         self.env = {"XDG_CURRENT_DESKTOP": "ubuntu:GNOME", "XDG_SESSION_TYPE": "x11"}
+
+    def test_image_clipboard_transfers_full_size_dib_and_ownership(self):
+        from PIL import Image
+        source = self.root / "clipboard.png"
+        Image.new("RGB", (37, 19), "red").save(source)
+        memory = ctypes.create_string_buffer(10000)
+        api = SimpleNamespace(kernel32=MagicMock(), user32=MagicMock())
+        kernel, user = api.kernel32, api.user32
+        kernel.GlobalAlloc.return_value = 123
+        kernel.GlobalLock.return_value = ctypes.addressof(memory)
+        user.OpenClipboard.return_value = True
+        user.EmptyClipboard.return_value = True
+        user.SetClipboardData.return_value = 123
+        with patch("parallellife.desktop.platform.system", return_value="Windows"), \
+                patch("parallellife.desktop.ctypes.windll", api, create=True):
+            copy_wallpaper_image(source, 456)
+            header_size, width, height = struct.unpack_from("<Iii", memory)
+            self.assertEqual((header_size, width, height), (40, 37, 19))
+            self.assertEqual(memory.raw[40:43], bytes((0, 0, 255)))
+            user.OpenClipboard.assert_called_once_with(456)
+            user.SetClipboardData.assert_called_once_with(8, 123)
+            user.CloseClipboard.assert_called_once()
+            kernel.GlobalFree.assert_not_called()
+            user.SetClipboardData.return_value = 0
+            with self.assertRaises(DesktopError):
+                copy_wallpaper_image(source, 456)
+            kernel.GlobalFree.assert_called_once_with(123)
+            self.assertEqual(user.CloseClipboard.call_count, 2)
 
     def test_platform_dispatch(self):
         for system, method in (("Windows", "windows_size"), ("Darwin", "mac_size"), ("Linux", "linux_size")):

@@ -15,7 +15,7 @@ from parallellife.bridge import (Cancelled, GenerationError, ProcessFailure, Res
                                  generate, prepare, read_result, run_process, thread_id)
 from parallellife.runtime import Runtime
 from parallellife.state import fingerprint
-from parallellife.worker import atomic_json, history_at, run, worker_lock
+from parallellife.worker import atomic_json, history_at, run, worker_lock, wallpaper_file_id, wallpaper_filename
 
 
 class WorkerTest(unittest.TestCase):
@@ -63,12 +63,26 @@ class WorkerTest(unittest.TestCase):
         self.assertIn("VISUAL NOVELTY", self.calls[0][0])
         self.assertEqual(self.status()["state"], "succeeded")
         self.assertEqual(self.applied[0].name, record["imageFile"])
+        self.assertRegex(record["imageFile"], r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}Z_" + self.job + r"\.jpg$")
+        self.assertEqual(wallpaper_file_id(record["imageFile"]), self.job)
         self.assertFalse((self.root / "jobs" / self.job).exists())
         self.assertEqual(self.invoke(mode="feedback", feedback_id=self.job, rating="favorite"), 0)
         self.assertTrue(history_at(self.root)[0]["favorite"])
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(self.invoke(mode="feedback", feedback_id=self.job, rating="like"), 0)
         self.assertEqual(history_at(self.root)[0]["rating"], "like")
+
+    def test_wallpaper_names_legacy_and_timestamped(self):
+        from datetime import datetime, timezone
+        stamp = datetime(2026, 12, 19, 10, 12, 30, tzinfo=timezone.utc)
+        name = wallpaper_filename(self.job, stamp)
+        self.assertEqual(name, "2026-12-19_10-12-30Z_" + self.job + ".jpg")
+        self.assertEqual(wallpaper_file_id(name), self.job)
+        self.assertEqual(wallpaper_file_id(self.job + ".png"), self.job)
+        for invalid in ("../" + name, "2026-02-30_10-12-30Z_" + self.job + ".jpg",
+                        "arbitrary_" + self.job + ".jpg", self.job + ".exe"):
+            with self.assertRaises(ValueError):
+                wallpaper_file_id(invalid)
 
     def test_reported_style_is_stored_and_shown_to_the_next_generation(self):
         look = "Hand-pulled screen print, warm pastels, high oblique view"
@@ -164,7 +178,7 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(self.invoke(job_id=next_id, apply_wallpaper=fail), 1)
         self.assertEqual(history_at(self.root), [previous])
         self.assertEqual(self.status()["wallpaperFile"], previous["imageFile"])
-        self.assertFalse((self.root / "wallpapers" / (next_id + ".jpg")).exists())
+        self.assertFalse(list((self.root / "wallpapers").glob("*" + next_id + ".jpg")))
         self.assertNotIn("private diagnostic", self.status()["message"])
 
     def test_prefetch_and_consume_without_generation(self):
@@ -241,7 +255,7 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(len(history_at(self.root)), 2)
         self.assertEqual(self.invoke(mode="feedback", feedback_id=self.job, rating="unfavorite"), 0)
         self.assertEqual(len(history_at(self.root)), 1)
-        self.assertFalse((self.root / "wallpapers" / (self.job + ".jpg")).exists())
+        self.assertFalse(list((self.root / "wallpapers").glob("*" + self.job + ".jpg")))
 
 
 class BridgeTest(unittest.TestCase):

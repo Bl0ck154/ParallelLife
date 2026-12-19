@@ -290,3 +290,59 @@ def apply_wallpaper(path: Path) -> None:
         gnome_wallpaper(path)
     else:
         raise DesktopError("Unsupported operating system.")
+
+
+def copy_wallpaper_image(path: Path, owner: int) -> None:
+    """Publish full-resolution pixels to the Windows clipboard (CF_DIB)."""
+    from io import BytesIO
+    from ctypes import wintypes
+    from .images import decode
+
+    if platform.system() != "Windows":
+        raise DesktopError("Image clipboard is not supported on this platform.")
+    plain(path)
+    with decode(path) as image, BytesIO() as bmp:
+        image.save(bmp, format="BMP")
+        data = bmp.getvalue()[14:]  # CF_DIB has no BITMAPFILEHEADER.
+
+    kernel = ctypes.windll.kernel32
+    user = ctypes.windll.user32
+    kernel.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel.GlobalAlloc.restype = wintypes.HGLOBAL
+    kernel.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel.GlobalLock.restype = ctypes.c_void_p
+    kernel.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    kernel.GlobalUnlock.restype = wintypes.BOOL
+    kernel.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    kernel.GlobalFree.restype = wintypes.HGLOBAL
+    user.OpenClipboard.argtypes = [wintypes.HWND]
+    user.OpenClipboard.restype = wintypes.BOOL
+    user.EmptyClipboard.argtypes = []
+    user.EmptyClipboard.restype = wintypes.BOOL
+    user.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    user.SetClipboardData.restype = wintypes.HANDLE
+    user.CloseClipboard.argtypes = []
+    user.CloseClipboard.restype = wintypes.BOOL
+
+    handle = kernel.GlobalAlloc(0x0002, len(data))  # GMEM_MOVEABLE
+    if not handle:
+        raise DesktopError("Could not allocate clipboard image.")
+    try:
+        pointer = kernel.GlobalLock(handle)
+        if not pointer:
+            raise DesktopError("Could not access clipboard image.")
+        try:
+            ctypes.memmove(pointer, data, len(data))
+        finally:
+            kernel.GlobalUnlock(handle)
+        if not user.OpenClipboard(owner):
+            raise DesktopError("Clipboard is busy. Try again.")
+        try:
+            if not user.EmptyClipboard() or not user.SetClipboardData(8, handle):  # CF_DIB
+                raise DesktopError("Could not copy image.")
+            handle = None  # Windows owns the memory after SetClipboardData succeeds.
+        finally:
+            user.CloseClipboard()
+    finally:
+        if handle:
+            kernel.GlobalFree(handle)

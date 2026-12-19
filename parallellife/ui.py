@@ -22,6 +22,7 @@ from .processes import Busy, hidden_process_options
 from . import updater
 
 from .doctor import diagnose, synthetic_image
+from .desktop import DesktopError, copy_wallpaper_image
 from .state import consent_matches, fingerprint, plain, read_settings
 from .worker import atomic_json, directory, history_at
 from .ui_model import import_references, references, gallery_image, diagnostic_summary, image_prompt, caption_meta
@@ -69,12 +70,21 @@ def emoji_images(size: int = 22) -> dict:
     return {}
 
 
-def open_folder(path: Path) -> None:
-    """Open a managed folder or image with the system's default app."""
+def open_folder(path: Path, *, select: bool = False) -> None:
+    """Open a managed folder or image; optionally reveal an image in its folder."""
     plain(path)
     if not (path.is_dir() or (path.is_file() and path.suffix.lower() in (".jpg", ".png"))):
         raise ValueError("Folder is unavailable.")
     system = platform.system()
+    if select and path.is_file():
+        if system == "Windows":
+            # Explorer accepts the documented /select,"path" syntax.
+            subprocess.Popen(f'explorer.exe /select,"{path}"')
+            return
+        if system == "Darwin":
+            subprocess.Popen(["open", "-R", str(path)])
+            return
+        path = path.parent
     if system == "Windows":
         os.startfile(str(path))
     else:
@@ -206,10 +216,10 @@ class App:
         body = ttk.Frame(self.content)
         self.pages["home"] = body
         body.grid(row=0, column=0, sticky="nsew")
-        self.preview = tk.Canvas(body, bg=bg, highlightthickness=0, bd=0, width=1, height=1, cursor="hand2")
+        self.preview = tk.Canvas(body, bg=bg, highlightthickness=0, bd=0, width=1, height=1)
         self.preview.pack(fill="both", expand=True)
         self.preview.bind("<Configure>", self.resize_preview)
-        self.preview.bind("<Button-1>", lambda _: self.zoom())
+        self.preview.bind("<Button-3>", lambda e: self.image_menu(e, self.selected))
         self.concept = ttk.Label(body, wraplength=620)
         self.concept.pack(fill="x", pady=(8, 4))
         self.concept.bind("<Configure>", lambda e: self.concept.configure(wraplength=max(1,e.width)))
@@ -218,7 +228,9 @@ class App:
         self.generate_button = ttk.Button(actions, text="Next wallpaper", command=self.start_generation, style="Primary.TButton")
         self.generate_button.pack(side="left", padx=(0, 4))
         self.cancel_button = ttk.Button(actions, text="Cancel", command=self.cancel)
-        ttk.Button(actions, text="Open folder", command=self.open_wallpapers).pack(side="left", padx=4)
+        ttk.Button(actions, text="Open folder", command=lambda: self.open_wallpapers(self.selected)).pack(side="left", padx=4)
+        self.viewer_button = ttk.Button(actions, text="Open in viewer", command=self.open_image)
+        self.viewer_button.pack(side="left", padx=4)
         # Ratings toggle: pressing the active one again clears it.
         self.feedback_buttons = {}
         for rating in ("favorite", "dislike", "like"):
@@ -291,6 +303,7 @@ class App:
             self.status.pack_forget()
         busy = self.process is not None
         self.generate_button.configure(state="normal" if not busy else "disabled")
+        self.viewer_button.configure(state="normal" if self.selected else "disabled")
         if busy and self.job_id and not self.cancel_pending:
             if not self.cancel_button.winfo_manager():
                 self.cancel_button.pack(side="left", padx=4, after=self.generate_button)
@@ -328,13 +341,49 @@ class App:
                 return message
         return ""
 
-    def open_wallpapers(self):
+    def open_wallpapers(self, record=None):
         try:
             folder = self.root / "wallpapers"
-            plain(folder)
-            open_folder(folder)
+            if record:
+                try:
+                    path = gallery_image(self.root, record)
+                except (OSError, ValueError):
+                    open_folder(folder)
+                else:
+                    open_folder(path, select=True)
+            else:
+                open_folder(folder)
         except (OSError, ValueError):
             self.alert("The wallpaper folder is unavailable.")
+
+    def image_menu(self, event, record):
+        if not record:
+            return
+        try:
+            gallery_image(self.root, record)
+        except (OSError, ValueError):
+            self.alert("Wallpaper image is unavailable.")
+            return
+        menu = getattr(event.widget, "image_context_menu", None)
+        if menu is None:
+            menu = event.widget.image_context_menu = tk.Menu(event.widget, tearoff=False)
+        else:
+            menu.delete(0, "end")
+        menu.add_command(label="Open image", command=lambda: self.open_image(record))
+        menu.add_command(label="Open folder", command=lambda: self.open_wallpapers(record))
+        if platform.system() == "Windows":
+            menu.add_command(label="Copy image", command=lambda: self.copy_image(record))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+        return "break"
+
+    def copy_image(self, record):
+        try:
+            copy_wallpaper_image(gallery_image(self.root, record), self.window.winfo_id())
+        except (OSError, ValueError, DesktopError) as exc:
+            self.alert(str(exc) if isinstance(exc, DesktopError) else "Could not copy the wallpaper image.")
 
     def open_image(self, record=None):
         record = record or self.selected
@@ -359,7 +408,7 @@ class App:
             self.preview.create_text(w // 2, h // 2, text="No wallpaper generated yet.", fill=self.palette["muted"])
             return
         try:
-            # Cover is a display-only center crop; the gallery/full preview
+            # Cover is a display-only center crop; the gallery preview
             # continues to use the original uncropped wallpaper.
             with Image.open(self.loaded_path) as image:
                 with ImageOps.fit(image.convert("RGB"), (w, h), method=Image.Resampling.LANCZOS) as fitted:
@@ -393,51 +442,6 @@ class App:
         for key, button in self.nav_buttons.items():
             button.configure(style="ActiveNav.TButton" if key == name else "Nav.TButton")
 
-    def zoom(self, record=None):
-        if self.installing_update:
-            return
-        record = record or self.selected
-        if not record:
-            return
-        try:
-            path = gallery_image(self.root, record)
-        except (OSError, ValueError):
-            self.alert("Wallpaper preview unavailable.")
-            return
-        previous = self.current_page if self.current_page != "preview" else "home"
-        if "preview" in self.pages:
-            self.pages["preview"].destroy()
-        panel = ttk.Frame(self.content)
-        self.pages["preview"] = panel
-        panel.grid(row=0, column=0, sticky="nsew")
-        back = lambda *_: self.show_page(previous) if self.current_page == "preview" else None
-        bar = ttk.Frame(panel)
-        bar.pack(fill="x", pady=(0, 8))
-        ttk.Button(bar, text="← Back", command=back).pack(side="left")
-        ttk.Button(bar, text="Open in Windows viewer", command=lambda: self.open_image(record)).pack(side="right")
-        ttk.Button(bar, text="Open folder", command=self.open_wallpapers).pack(side="right", padx=6)
-        ttk.Label(bar, text="Click the image or press Esc to go back", style="Muted.TLabel").pack(side="left", padx=12)
-        canvas = tk.Canvas(panel, bg=self.palette["bg"], highlightthickness=0, width=1, height=1, cursor="hand2")
-        canvas.pack(fill="both", expand=True)
-        canvas.bind("<Button-1>", back)
-        self.window.bind("<Escape>", back)
-        def resize(_=None):
-            w, h = canvas.winfo_width(), canvas.winfo_height()
-            if min(w, h) <= 1:
-                return
-            canvas.delete("all")
-            try:
-                with Image.open(path) as image:
-                    scale = min(w/image.width, h/image.height)
-                    fitted = image.resize((max(1,round(image.width*scale)), max(1,round(image.height*scale))),
-                                          Image.Resampling.LANCZOS)
-                    canvas.photo = ImageTk.PhotoImage(fitted)
-                canvas.create_image(w//2, h//2, image=canvas.photo)
-            except (OSError, ValueError):
-                canvas.create_text(w//2, h//2, text="Preview unavailable", fill=self.palette["muted"])
-        canvas.bind("<Configure>", resize)
-        self.show_page("preview")
-
     def gallery(self):
         if "gallery" in self.pages and self.gallery_snapshot == self.records:
             self.show_page("gallery")
@@ -452,7 +456,7 @@ class App:
         heading.pack(fill="x", pady=(0, 10))
         ttk.Label(heading, text="Your wallpapers", style="Title.TLabel").pack(side="left")
         ttk.Label(heading, text=f"{len(self.records)} images", style="Muted.TLabel").pack(side="left", padx=10, pady=(6, 0))
-        ttk.Button(heading, text="Open folder", command=self.open_wallpapers).pack(side="right")
+        ttk.Button(heading, text="Open folder", command=lambda: self.open_wallpapers(selected())).pack(side="right")
         split = ttk.Panedwindow(panel, orient="horizontal")
         split.pack(fill="both", expand=True)
         left = ttk.Frame(split, padding=(0,0,10,0))
@@ -503,7 +507,7 @@ class App:
             card.pack(fill="x", pady=(0, 5))
             card.bind("<MouseWheel>", lambda e: list_canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
             cards.append(card)
-        preview = tk.Canvas(right, bg=self.palette["bg"], highlightthickness=0, width=1, height=1, cursor="hand2")
+        preview = tk.Canvas(right, bg=self.palette["bg"], highlightthickness=0, width=1, height=1)
         preview.pack(fill="both", expand=True)
         caption = ttk.Label(right, wraplength=600, justify="left")
         caption.pack(fill="x", pady=(10, 2))
@@ -572,7 +576,10 @@ class App:
             record = selected()
             if record:
                 self.feedback(rating, record)
-        ttk.Button(bar, text="Full screen", command=lambda: self.zoom(selected()) if selected() else None).pack(side="left")
+        viewer_button = ttk.Button(bar, text="Open in viewer",
+                                   command=lambda: self.open_image(selected()) if selected() else None,
+                                   state="normal" if records else "disabled")
+        viewer_button.pack(side="left")
         copy_button = ttk.Button(bar, text="Copy prompt", command=copy_prompt)
         copy_button.pack(side="left", padx=6)
         ttk.Button(bar, text="Save copy", command=export).pack(side="left")
@@ -582,7 +589,7 @@ class App:
             button.pack(side="right", padx=(6, 0))
             rate_buttons[key] = button
         preview.bind("<Configure>", draw)
-        preview.bind("<Button-1>", lambda _: self.zoom(selected()) if selected() else None)
+        preview.bind("<Button-3>", lambda e: self.image_menu(e, selected()))
         if records:
             select(0)
         else:
@@ -1140,10 +1147,6 @@ def _launch(root: Path, checkout: Path, *, check_ui=False) -> bool:
         app.gallery()
         window.update_idletasks()
         assert app.current_page == "gallery"
-        if app.selected:
-            app.zoom()
-            window.update_idletasks()
-            assert app.current_page == "preview"
         assert not any(isinstance(child, tk.Toplevel) for child in window.winfo_children()), "Unexpected secondary window"
         app.destroy()
         return False

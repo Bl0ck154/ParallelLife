@@ -42,6 +42,28 @@ class UiModelTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             gallery_image(self.root, {**record, "imageFile":"../outside.jpg"})
 
+    def test_timestamped_gallery_name_and_record_identity(self):
+        from datetime import datetime, timezone
+        from parallellife.worker import wallpaper_filename
+        ident = str(uuid4())
+        name = wallpaper_filename(ident, datetime(2026, 12, 19, tzinfo=timezone.utc))
+        folder = self.root / "wallpapers"
+        folder.mkdir()
+        (folder / name).touch()
+        self.assertEqual(gallery_image(self.root, {"id": ident, "imageFile": name}), folder / name)
+        with self.assertRaises(ValueError):
+            gallery_image(self.root, {"id": str(uuid4()), "imageFile": name})
+
+    def test_windows_reveal_uses_explorer_and_not_image_viewer(self):
+        from unittest.mock import patch
+        from parallellife.ui import open_folder
+        image = self.root / "image with spaces, and unicode-é.jpg"
+        image.touch()
+        with patch("parallellife.ui.platform.system", return_value="Windows"), \
+                patch("parallellife.ui.subprocess.Popen") as launch:
+            open_folder(image, select=True)
+        launch.assert_called_once_with(f'explorer.exe /select,"{image}"')
+
     def test_diagnostic_summary_reports_image_delivery(self):
         self.assertEqual(diagnostic_summary({"ok": True,"imageSize":[160,90]}, True), "Synthetic image received: 160 × 90.")
         self.assertIn("Signed in with ChatGPT", diagnostic_summary({"ok":True,"selected":{"version":"0.163.0","store":"auto"}}))

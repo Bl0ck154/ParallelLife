@@ -6,7 +6,7 @@ Use %LOCALAPPDATA%/ParallelLife on Windows, Library/Application Support/Parallel
 - references/: one to five JPG/JPEG/PNG files.
 - jobs/<GUID>/: transient staged inputs and outputs, cleaned when safe.
 - queue/: prepared images and compatible metadata, recover interrupted commits.
-- wallpapers/: validated archive images named by GUID.
+- wallpapers/: validated archive images named by UTC generation time plus GUID (`YYYY-MM-DD_HH-MM-SSZ_GUID.jpg`); legacy GUID-only JPG/PNG names remain valid. The prepared filename is persisted before archive publication and reused during recovery.
 - history.json: successful wallpaper records (id, createdUtc, concept, imageFile, favorite, rating, width, height; optional creativeRotation and generation details).
 - status.json: jobId, state, message, updatedUtc, wallpaperFile. States idle/running/succeeded/failed/cancelled. No raw CLI logs or credentials.
 
