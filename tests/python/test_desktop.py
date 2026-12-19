@@ -37,7 +37,7 @@ class DesktopTest(unittest.TestCase):
             copy_wallpaper_image(source, 456)
             header_size, width, height = struct.unpack_from("<Iii", memory)
             self.assertEqual((header_size, width, height), (40, 37, 19))
-            self.assertEqual(memory.raw[40:43], b"\\x00\\x00\\xff")
+            self.assertEqual(memory.raw[40:43], bytes((0, 0, 255)))
             user.OpenClipboard.assert_called_once_with(456)
             user.SetClipboardData.assert_called_once_with(8, 123)
             user.CloseClipboard.assert_called_once()
