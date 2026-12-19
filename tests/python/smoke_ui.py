@@ -80,10 +80,6 @@ def main():
                         window.update()
                         x,y = window.winfo_rootx(),window.winfo_rooty()
                         ImageGrab.grab(bbox=(x,y,x+window.winfo_width(),y+window.winfo_height())).save(folder / (name+".png"))
-                    app.zoom()
-                    window.update()
-                    x,y = window.winfo_rootx(),window.winfo_rooty()
-                    ImageGrab.grab(bbox=(x,y,x+window.winfo_width(),y+window.winfo_height())).save(folder / "preview.png")
                 app.settings_window()
                 window.update_idletasks()
                 assert app.current_page == "settings"
@@ -91,12 +87,31 @@ def main():
                 app.gallery()
                 window.update_idletasks()
                 assert app.current_page == "gallery"
-                app.zoom()
+                # Gallery preview is passive: no navigation on a single click.
+                def descendants(widget):
+                    for child in widget.winfo_children():
+                        yield child
+                        yield from descendants(child)
+                gallery_widgets = list(descendants(app.pages["gallery"]))
+                previews = [w for w in gallery_widgets if isinstance(w, tk.Canvas) and w.bind("<Button-3>")]
+                assert len(previews) == 1
+                previews[0].event_generate("<Button-1>", x=10, y=10)
                 window.update_idletasks()
-                assert app.current_page == "preview"
+                assert app.current_page == "gallery"
+                viewers = [w for w in gallery_widgets if isinstance(w, tk.ttk.Button) and w.cget("text") == "Open in viewer"]
+                assert len(viewers) == 1
+                with patch("parallellife.ui.open_folder") as viewer:
+                    viewers[0].invoke()
+                    viewer.assert_called_once_with(wallpapers / (ident + ".jpg"))
                 app.navigate("home")
                 window.update_idletasks()
                 assert app.current_page == "home"
+                app.preview.event_generate("<Button-1>", x=10, y=10)
+                window.update_idletasks()
+                assert app.current_page == "home"
+                with patch("parallellife.ui.open_folder") as viewer:
+                    app.viewer_button.invoke()
+                    viewer.assert_called_once_with(wallpapers / (ident + ".jpg"))
                 assert not any(isinstance(c, tk.Toplevel) for c in window.winfo_children())
                 window.geometry("800x620")
                 for name in ("gallery", "settings", "updates", "home"):
