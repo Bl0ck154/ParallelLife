@@ -175,6 +175,16 @@ class App:
                             darkcolor=fill, padding=(16, 7), font=(family, 10, "bold" if fill == soft else "normal"))
             style.map(name, background=[("active", soft)], lightcolor=[("active", soft)],
                       darkcolor=[("active", soft)], bordercolor=[("active", soft)], foreground=[("active", accent_dark)])
+        # Compact header actions never change the height of the navigation bar.
+        for name, fill, text, active_fill in (
+                ("HeaderUpdate.TButton", soft, accent_dark, "#e0e3ff"),
+                ("HeaderStatus.TButton", bg, muted, hover),
+                ("HeaderAttention.TButton", "#fff4e5", "#9a5700", "#ffebcc")):
+            style.configure(name, background=fill, foreground=text, bordercolor=fill,
+                            lightcolor=fill, darkcolor=fill, padding=(7, 2), font=(family, 9))
+            style.map(name, background=[("active", active_fill)], lightcolor=[("active", active_fill)],
+                      darkcolor=[("active", active_fill)], bordercolor=[("active", active_fill)],
+                      foreground=[("active", text)])
         # Square emoji toggles for ratings; the active one is tinted with the accent.
         symbol = "Segoe UI Symbol" if os.name == "nt" else family
         style.configure("Icon.TButton", padding=(8, 4), width=3, anchor="center", font=(symbol, 15))
@@ -202,6 +212,10 @@ class App:
         ttk.Label(header, text="v" + version, style="Muted.TLabel").pack(side="left", padx=8)
         nav = ttk.Frame(header)
         nav.pack(side="right")
+        self.update_link = ttk.Button(header, text="↑ Update", style="HeaderUpdate.TButton",
+                                      command=lambda: self.navigate("updates"))
+        self.status_detail = ""
+        self.status = ttk.Button(header, style="HeaderStatus.TButton", command=self.show_status_detail)
         self.nav_buttons = {}
         for name, label in (("home", "Home"), ("gallery", "Gallery"), ("settings", "Settings")):
             button = ttk.Button(nav, text=label, style="Nav.TButton", command=lambda n=name: self.navigate(n))
@@ -239,11 +253,6 @@ class App:
                                 command=lambda r=rating: self.feedback(r))
             button.pack(side="right", padx=(6, 0))
             self.feedback_buttons[rating] = button
-        # One quiet line, shown only while something is happening or went wrong.
-        footer = ttk.Frame(window, padding=(18, 0, 18, 0))
-        footer.pack(fill="x", side="bottom", before=self.content)
-        self.status = ttk.Label(footer, wraplength=760, style="Muted.TLabel")
-        self.update_link = ttk.Button(footer, text="Update available", command=lambda: self.navigate("updates"))
         self.navigate("home")
         self.refresh()
         if not self.records and not (self.root / "settings.json").exists():
@@ -293,13 +302,14 @@ class App:
             if path != self.loaded_path:
                 self.loaded_path = path
                 self.resize_preview()
-            self.status.configure(text=self.status_message())
+            label, detail = self.status_message()
         except (OSError, ValueError, KeyError, TypeError):
-            self.status.configure(text="Local history or wallpaper could not be read.")
-        # An empty status line takes no space at all.
-        if self.status.cget("text"):
+            label, detail = "Details", "Local history or wallpaper could not be read."
+        self.status_detail = detail
+        if label:
+            self.status.configure(text=label, style="HeaderAttention.TButton" if label == "Details" else "HeaderStatus.TButton")
             if not self.status.winfo_manager():
-                self.status.pack(side="left", anchor="w", pady=(0, 8))
+                self.status.pack(side="left", padx=(5, 0))
         elif self.status.winfo_manager():
             self.status.pack_forget()
         busy = self.process is not None
@@ -326,23 +336,29 @@ class App:
             return {"image": self.emoji[key][1 if active else 0], "text": "", "style": style}
         return {"text": rating_symbol(key, active), "style": style}
 
-    def status_message(self) -> str:
-        """Only what needs attention: work in progress, or a failure newer than the wallpaper."""
+    def show_status_detail(self):
+        if self.status_detail:
+            messagebox.showinfo("Wallpaper status", self.status_detail, parent=self.window)
+
+    def status_message(self) -> tuple[str, str]:
+        """Compact header label and full detail; no status row in the page layout."""
         path = self.root / "status.json"
         if not path.exists():
-            return ""
+            return ("Working…", "Preparing wallpaper.") if self.process is not None else ("", "")
         plain(path)
         value = json.loads(path.read_text(encoding="utf-8-sig"))
         state, message = value.get("state"), str(value.get("message", ""))[:300]
-        if state == "running" or self.process is not None:
-            return message
+        if state == "running":
+            return "Working…", message or "Preparing wallpaper."
+        if self.process is not None:
+            return "Working…", "Preparing wallpaper."
         if state in ("failed", "cancelled"):
             from datetime import datetime
             latest = self.records[0]["createdUtc"] if self.records else None
             updated = value.get("updatedUtc")
             if not latest or not updated or datetime.fromisoformat(updated.replace("Z", "+00:00")) > datetime.fromisoformat(latest.replace("Z", "+00:00")):
-                return message
-        return ""
+                return "Details", message or "Wallpaper generation did not finish."
+        return "", ""
 
     def open_wallpapers(self, record=None):
         try:
@@ -927,11 +943,14 @@ class App:
                                  "current": f"Version {result.version} is up to date",
                                  "installed": "Update installed",
                                  "unavailable": "Update check or installation unavailable"}.get(result.state, result.state))
-        # The home screen mentions updates only when there is something to install.
+        # One short action next to the version, available on every page.
         if result.state == "available":
-            self.update_link.configure(text=self.update_summary.get())
+            self.update_link.configure(text="↑ Update")
             if not self.update_link.winfo_manager():
-                self.update_link.pack(side="right")
+                if self.status.winfo_manager():
+                    self.update_link.pack(side="left", before=self.status, padx=(0, 2))
+                else:
+                    self.update_link.pack(side="left", padx=(0, 2))
         elif self.update_link.winfo_manager():
             self.update_link.pack_forget()
         if action == "check" and result.automatic is not None:
