@@ -4,7 +4,7 @@ import hashlib
 import shutil
 from uuid import uuid4
 from .state import plain
-from .worker import canonical_id, directory
+from .worker import canonical_id, directory, wallpaper_file_id
 from .images import decode
 
 def references(root: Path) -> list[Path]:
@@ -61,7 +61,7 @@ def import_references(root: Path, selected: list[Path]) -> int:
 def gallery_image(root: Path, record: dict) -> Path:
     ident = canonical_id(record["id"])
     filename = record["imageFile"]
-    if filename not in (ident + ".jpg", ident + ".png"):
+    if wallpaper_file_id(filename) != ident:
         raise ValueError("Invalid gallery path.")
     path = root / "wallpapers" / filename
     plain(path)

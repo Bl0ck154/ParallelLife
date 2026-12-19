@@ -22,6 +22,7 @@ from .processes import Busy, hidden_process_options
 from . import updater
 
 from .doctor import diagnose, synthetic_image
+from .desktop import DesktopError, copy_wallpaper_image
 from .state import consent_matches, fingerprint, plain, read_settings
 from .worker import atomic_json, directory, history_at
 from .ui_model import import_references, references, gallery_image, diagnostic_summary, image_prompt, caption_meta
@@ -69,12 +70,21 @@ def emoji_images(size: int = 22) -> dict:
     return {}
 
 
-def open_folder(path: Path) -> None:
-    """Open a managed folder or image with the system's default app."""
+def open_folder(path: Path, *, select: bool = False) -> None:
+    """Open a managed folder or image; optionally reveal an image in its folder."""
     plain(path)
     if not (path.is_dir() or (path.is_file() and path.suffix.lower() in (".jpg", ".png"))):
         raise ValueError("Folder is unavailable.")
     system = platform.system()
+    if select and path.is_file():
+        if system == "Windows":
+            # Explorer accepts the documented /select,"path" syntax.
+            subprocess.Popen(f'explorer.exe /select,"{path}"')
+            return
+        if system == "Darwin":
+            subprocess.Popen(["open", "-R", str(path)])
+            return
+        path = path.parent
     if system == "Windows":
         os.startfile(str(path))
     else:
@@ -218,7 +228,7 @@ class App:
         self.generate_button = ttk.Button(actions, text="Next wallpaper", command=self.start_generation, style="Primary.TButton")
         self.generate_button.pack(side="left", padx=(0, 4))
         self.cancel_button = ttk.Button(actions, text="Cancel", command=self.cancel)
-        ttk.Button(actions, text="Open folder", command=self.open_wallpapers).pack(side="left", padx=4)
+        ttk.Button(actions, text="Open folder", command=lambda: self.open_wallpapers(self.selected)).pack(side="left", padx=4)
         # Ratings toggle: pressing the active one again clears it.
         self.feedback_buttons = {}
         for rating in ("favorite", "dislike", "like"):
@@ -328,13 +338,45 @@ class App:
                 return message
         return ""
 
-    def open_wallpapers(self):
+    def open_wallpapers(self, record=None):
         try:
             folder = self.root / "wallpapers"
-            plain(folder)
-            open_folder(folder)
+            if record:
+                try:
+                    path = gallery_image(self.root, record)
+                except (OSError, ValueError):
+                    open_folder(folder)
+                else:
+                    open_folder(path, select=True)
+            else:
+                open_folder(folder)
         except (OSError, ValueError):
             self.alert("The wallpaper folder is unavailable.")
+
+    def image_menu(self, event, record):
+        if not record:
+            return
+        try:
+            gallery_image(self.root, record)
+        except (OSError, ValueError):
+            self.alert("Wallpaper image is unavailable.")
+            return
+        menu = tk.Menu(event.widget, tearoff=False)
+        menu.add_command(label="Open image", command=lambda: self.open_image(record))
+        menu.add_command(label="Open folder", command=lambda: self.open_wallpapers(record))
+        if platform.system() == "Windows":
+            menu.add_command(label="Copy image", command=lambda: self.copy_image(record))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+        return "break"
+
+    def copy_image(self, record):
+        try:
+            copy_wallpaper_image(gallery_image(self.root, record), self.window.winfo_id())
+        except (OSError, ValueError, DesktopError) as exc:
+            self.alert(str(exc) if isinstance(exc, DesktopError) else "Could not copy the wallpaper image.")
 
     def open_image(self, record=None):
         record = record or self.selected
@@ -414,12 +456,13 @@ class App:
         bar = ttk.Frame(panel)
         bar.pack(fill="x", pady=(0, 8))
         ttk.Button(bar, text="← Back", command=back).pack(side="left")
-        ttk.Button(bar, text="Open in Windows viewer", command=lambda: self.open_image(record)).pack(side="right")
-        ttk.Button(bar, text="Open folder", command=self.open_wallpapers).pack(side="right", padx=6)
+        ttk.Button(bar, text="Open image", command=lambda: self.open_image(record)).pack(side="right")
+        ttk.Button(bar, text="Open folder", command=lambda: self.open_wallpapers(record)).pack(side="right", padx=6)
         ttk.Label(bar, text="Click the image or press Esc to go back", style="Muted.TLabel").pack(side="left", padx=12)
         canvas = tk.Canvas(panel, bg=self.palette["bg"], highlightthickness=0, width=1, height=1, cursor="hand2")
         canvas.pack(fill="both", expand=True)
         canvas.bind("<Button-1>", back)
+        canvas.bind("<Button-3>", lambda e: self.image_menu(e, record))
         self.window.bind("<Escape>", back)
         def resize(_=None):
             w, h = canvas.winfo_width(), canvas.winfo_height()
@@ -452,7 +495,7 @@ class App:
         heading.pack(fill="x", pady=(0, 10))
         ttk.Label(heading, text="Your wallpapers", style="Title.TLabel").pack(side="left")
         ttk.Label(heading, text=f"{len(self.records)} images", style="Muted.TLabel").pack(side="left", padx=10, pady=(6, 0))
-        ttk.Button(heading, text="Open folder", command=self.open_wallpapers).pack(side="right")
+        ttk.Button(heading, text="Open folder", command=lambda: self.open_wallpapers(selected())).pack(side="right")
         split = ttk.Panedwindow(panel, orient="horizontal")
         split.pack(fill="both", expand=True)
         left = ttk.Frame(split, padding=(0,0,10,0))
@@ -583,6 +626,7 @@ class App:
             rate_buttons[key] = button
         preview.bind("<Configure>", draw)
         preview.bind("<Button-1>", lambda _: self.zoom(selected()) if selected() else None)
+        preview.bind("<Button-3>", lambda e: self.image_menu(e, selected()))
         if records:
             select(0)
         else:

@@ -68,6 +68,26 @@ def canonical_id(value: str) -> str:
     return value.lower()
 
 
+def wallpaper_file_id(filename: str) -> str:
+    """Accept legacy GUID names and timestamped names, never arbitrary paths."""
+    if not isinstance(filename, str) or not filename.endswith((".jpg", ".png")):
+        raise ValueError("Invalid wallpaper filename.")
+    stem = filename[:-4]
+    if "_" in stem:
+        stamp, stem = stem.rsplit("_", 1)
+        parsed = datetime.strptime(stamp, "%Y-%m-%d_%H-%M-%SZ")
+        if parsed.strftime("%Y-%m-%d_%H-%M-%SZ") != stamp:
+            raise ValueError("Invalid wallpaper timestamp.")
+    ident = canonical_id(stem)
+    if stem != ident:
+        raise ValueError("Invalid wallpaper filename.")
+    return ident
+
+
+def wallpaper_filename(ident: str, generated: datetime) -> str:
+    return generated.astimezone(timezone.utc).strftime("%Y-%m-%d_%H-%M-%SZ") + "_" + canonical_id(ident) + ".jpg"
+
+
 def history_at(root: Path) -> list[dict]:
     path = root / "history.json"
     if not path.exists() and not path.is_symlink():
@@ -90,7 +110,7 @@ def validate_record(r: dict) -> str:
     if not isinstance(r, dict):
         raise ValueError("Invalid history record.")
     id_ = canonical_id(r["id"])
-    if (r.get("imageFile") not in (id_ + ".jpg", id_ + ".png")
+    if (wallpaper_file_id(r.get("imageFile")) != id_
             or not isinstance(r.get("concept"), str) or not r["concept"].strip()
             or len(r["concept"]) > 600 or type(r.get("favorite")) is not bool
             or r.get("rating") not in (None, "like", "dislike")
@@ -120,7 +140,7 @@ def prepared_at(queue: Path, jobs: Path, history: list[dict]) -> list[dict]:
             plain(path)
             r = json.loads(path.read_text(encoding="utf-8-sig"))
             id_ = validate_record(r)
-            if path.name != id_ + ".json" or r["imageFile"] != id_ + ".jpg":
+            if path.name != id_ + ".json" or not r["imageFile"].endswith(".jpg"):
                 continue
             if id_ in installed:
                 clear_prepared(queue, r)
@@ -298,9 +318,10 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
         width, height = crop(source, validated, size)
         visual_observed = signature(validated)
         check_cancel(job)
-        record = {"id": id_, "createdUtc": None, "queuedUtc": utcnow().isoformat(),
+        generated = utcnow()
+        record = {"id": id_, "createdUtc": None, "queuedUtc": generated.isoformat(),
                   "sourceJobId": job_id, "concept": result.concept.strip(),
-                  "imageFile": id_ + ".jpg", "favorite": False, "rating": None,
+                  "imageFile": wallpaper_filename(id_, generated), "favorite": False, "rating": None,
                   "width": width, "height": height, "creativeRotation": creative["rotation"],
                   "generation": {"creativeMode": creative["creativeMode"], "presenceMode": creative["presenceMode"],
                                  "visualDirection": {k:v for k,v in visual.items() if k != "text"},
@@ -361,7 +382,9 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
         if any(r["id"] == job_id for r in history):
             return 0
         if not any(r["id"] == job_id for r in queued) and any(
-                (archive / (job_id + ext)).exists() for ext in (".png", ".jpg")):
+                path.exists() or path.is_symlink()
+                for ext in (".png", ".jpg")
+                for path in (archive / (job_id + ext), *archive.glob("*_" + job_id + ext))):
             raise ValueError("Job ID already used.")
         candidate.mkdir(exist_ok=True)
         plain(candidate)
@@ -435,9 +458,8 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
                     path = root / "status.json"
                     plain(path)
                     prior = json.loads(path.read_text(encoding="utf-8-sig")).get("wallpaperFile", "")
-                    if isinstance(prior, str) and prior.endswith((".jpg", ".png")):
-                        if canonical_id(prior[:-4]) + prior[-4:] == prior:
-                            previous = prior
+                    wallpaper_file_id(prior)
+                    previous = prior
             except Exception:
                 pass
             try:
