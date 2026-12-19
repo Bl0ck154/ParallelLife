@@ -70,7 +70,41 @@ def main():
                 assert app.update_result.state == "available"
                 assert app.auto_update.get()
                 install.assert_not_called()
-                app.navigate("updates")
+                app.navigate("home")
+                window.update()
+                assert app.update_link.winfo_manager()
+                assert app.update_link.master is app.status.master
+                assert app.update_link.master is not app.content
+                assert app.update_link.cget("text") == "↑ Update"
+                geometry = (app.preview.winfo_width(), app.preview.winfo_height())
+                status_file = root / "status.json"
+                try:
+                    for state, expected in (("running", "Working…"), ("failed", "Details"), ("succeeded", "")):
+                        atomic_json(status_file, {"state": state, "message": "Synthetic status detail " * 12,
+                                                  "updatedUtc": "2026-12-19T10:00:00Z"})
+                        app.refresh()
+                        window.update_idletasks()
+                        assert bool(app.status.winfo_manager()) == bool(expected)
+                        if expected:
+                            assert app.status.cget("text") == expected
+                            with patch("parallellife.ui.messagebox.showinfo") as details:
+                                app.status.invoke()
+                                details.assert_called_once_with("Wallpaper status", "Synthetic status detail " * 12, parent=window)
+                        assert (app.preview.winfo_width(), app.preview.winfo_height()) == geometry
+                    app.update_queue.put(("check", Update("current", "Up to date.", version="0.6.2")))
+                    app.poll_updates()
+                    window.update_idletasks()
+                    assert not app.update_link.winfo_manager()
+                    assert (app.preview.winfo_width(), app.preview.winfo_height()) == geometry
+                    app.update_queue.put(("check", Update("available", "Update available.", version="0.7.0", automatic=True)))
+                    app.poll_updates()
+                    window.update_idletasks()
+                    assert app.update_link.winfo_manager()
+                    assert (app.preview.winfo_width(), app.preview.winfo_height()) == geometry
+                finally:
+                    status_file.unlink(missing_ok=True)
+                    app.refresh()
+                app.update_link.invoke()
                 window.update_idletasks()
                 assert app.current_page == "updates"
                 assert str(app.update_buttons[1].cget("state")) == "normal"
@@ -147,7 +181,7 @@ def main():
                     window.update_idletasks()
                     page = app.pages[name]
                     assert page.winfo_height() > 0 and page.winfo_width() > 0
-                    assert app.status.winfo_exists()  # shown only when something needs attention
+                    assert app.status.winfo_exists()  # header action, not a bottom row
                     assert all(not other.winfo_ismapped() for key,other in app.pages.items() if key != name)
                 app.settings_window()
                 app.codex.set("alternate")
