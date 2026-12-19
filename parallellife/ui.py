@@ -361,7 +361,11 @@ class App:
         except (OSError, ValueError):
             self.alert("Wallpaper image is unavailable.")
             return
-        menu = tk.Menu(event.widget, tearoff=False)
+        menu = getattr(event.widget, "image_context_menu", None)
+        if menu is None:
+            menu = event.widget.image_context_menu = tk.Menu(event.widget, tearoff=False)
+        else:
+            menu.delete(0, "end")
         menu.add_command(label="Open image", command=lambda: self.open_image(record))
         menu.add_command(label="Open folder", command=lambda: self.open_wallpapers(record))
         if platform.system() == "Windows":
