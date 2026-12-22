@@ -2,7 +2,7 @@
 
 One Python desktop application for personalized AI wallpapers on Windows, macOS and Linux (GNOME). It uses the official installed Codex CLI and its existing ChatGPT sign-in, not an API key or a second account.
 
-**Version 0.5.0:** one Python worker for manual generation, scheduled changes and feedback. Generation is enabled by default; only the ordinary installed Codex runtime, ChatGPT sign-in and reference consent are required. The offline test matrix does not establish real generation or desktop behavior on the owner's machine.
+One Python worker for manual generation, scheduled changes and feedback. Generation is enabled by default; only the ordinary installed Codex runtime, ChatGPT sign-in and reference consent are required. The offline test matrix does not establish real generation or desktop behavior on the owner's machine.
 
 ## Run the application
 

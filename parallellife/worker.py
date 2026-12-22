@@ -317,7 +317,7 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
         recent = recent_context(context)
         creative = direction(director, datetime.now().date(), prior)
         recent_styles = [entry.get("style") or entry.get("plannedStyle")
-                         for entry in recent if entry.get("style") or entry.get("plannedStyle")]
+                         for entry in recent[:4] if entry.get("style") or entry.get("plannedStyle")]
         visual = guidance(observations[:4], recent_styles=recent_styles)
         creative["text"] += "\n\n" + visual["text"]
         # Old records may lack both reported metadata and observed color statistics.
