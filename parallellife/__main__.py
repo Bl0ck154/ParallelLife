@@ -10,8 +10,6 @@ from .processes import installing
 
 
 def main() -> int:
-    if installing():
-        return 0
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command")
     check = commands.add_parser("check-codex", help="Check existing Codex sign-in without generation")
@@ -39,6 +37,9 @@ def main() -> int:
     ui.add_argument("--data-root", type=Path, default=None)
     ui.add_argument("--check-ui", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    # Setup only writes personal settings, and the installer itself runs it as its last step.
+    if args.command != "setup" and installing():
+        return 0
     checkout = Path(__file__).resolve().parent.parent
     if args.command in ("doctor", "smoke-codex"):
         from .doctor import diagnose, synthetic_image
