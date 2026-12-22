@@ -121,21 +121,24 @@ class ReleaseTest(unittest.TestCase):
         data = self.root / "data"
         with patch.object(release, "check", partial(release.check, fetch=self.fetch)), \
                 patch.object(release, "prepare", partial(release.prepare, fetch=self.fetch)), \
-                patch.object(release.subprocess, "Popen") as popen:
+                patch.object(release, "start") as start:
             with updater.ui_guard(self.root):
                 updater.scheduled_update(self.root, data)
-            popen.assert_not_called()
+            start.assert_not_called()
             updater.scheduled_update(self.root, data)
-            args = popen.call_args.args[0]
-        self.assertIn("/VERYSILENT", args)
-        self.assertIn("/DIR=" + str(self.root), args)
-        self.assertNotIn("/REOPEN=1", args)
+            start.assert_called_once_with(self.root, reopen=False)
         self.assertIn("0.9.0", json.loads((data / "update-status.json").read_text())["message"])
 
     def test_update_from_the_window_reopens_it(self):
         with patch.object(release.subprocess, "Popen") as popen:
             updater.restart(self.root, self.root / "data")
-        self.assertIn("/REOPEN=1", popen.call_args.args[0])
+            window = popen.call_args.args[0]
+            release.start(self.root, reopen=False)
+            background = popen.call_args.args[0]
+        self.assertIn("/REOPEN=1", window)
+        self.assertNotIn("/REOPEN=1", background)
+        self.assertIn("/VERYSILENT", background)
+        self.assertIn("/DIR=" + str(self.root), background)
 
 
 if __name__ == "__main__":

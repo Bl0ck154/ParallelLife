@@ -38,8 +38,9 @@ Assert ((Invoke-Checked $python "-m parallellife ui --check-ui --data-root `"$da
 $schedule = "from pathlib import Path; from parallellife.schedule import Schedule, configure; import sys; " +
     "app, data = map(Path, sys.argv[1:]); configure(Schedule(app / 'python' / 'pythonw.exe', app, data, 24, '09:00'), True)"
 & $python -c $schedule $app $data
-Assert ($LASTEXITCODE -eq 0 -and (Get-Task).Count -eq 1) 'daily task is registered'
-Assert ((Get-Task)[0].Actions[0].Execute -eq "$app\python\pythonw.exe") 'daily task uses the bundled Python'
+Assert ($LASTEXITCODE -eq 0) 'schedule is applied'
+Assert (@(Get-Task).Count -eq 1) 'daily task is registered'
+Assert (@(Get-Task)[0].Actions[0].Execute -eq "$app\python\pythonw.exe") 'daily task uses the bundled Python'
 Assert ((Invoke-Checked $python "-m parallellife worker --mode scheduled --data-root `"$data`"") -eq 0) 'scheduled run with nothing due'
 
 # An update requested by the running application: old version, a leftover module and a process still holding files.
@@ -49,19 +50,19 @@ New-Item -ItemType Directory -Force "$app\.update" | Out-Null
 Copy-Item -LiteralPath $Setup "$app\.update\ParallelLife-Setup.exe"
 & $python -c "import sys, time; from pathlib import Path; from parallellife import updater; updater.restart(Path(sys.argv[1]), Path(sys.argv[2])); time.sleep(4)" $app $data
 Assert (Wait-Until 60 { (Test-Path "$app\VERSION") -and [IO.File]::ReadAllText("$app\VERSION").Trim() -eq $version }) 'update waits for the application and installs'
-Assert (Wait-Until 30 { (Get-Window).Count -ge 1 }) 'application reopens after the update'
+Assert (Wait-Until 30 { @(Get-Window).Count -ge 1 }) 'application reopens after the update'
 Assert (-not (Test-Path "$app\parallellife\leftover.py")) 'removed modules do not linger'
-Assert ((Get-Task).Count -eq 1) 'daily task survives the update'
+Assert (@(Get-Task).Count -eq 1) 'daily task survives the update'
 
 Assert ((Invoke-Checked $Setup '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART') -ne 0) 'setup refuses to replace an open application'
 $uninstaller = "$app\unins000.exe"
 Assert ((Invoke-Checked $uninstaller '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART') -ne 0) 'uninstall refuses while the application is open'
 Assert (Test-Path $python) 'refused uninstall changes nothing'
 Get-Window | ForEach-Object { Stop-Process -Id $_.Id -Force }
-Assert (Wait-Until 20 { (Get-Window).Count -eq 0 }) 'application is closed'
+Assert (Wait-Until 20 { @(Get-Window).Count -eq 0 }) 'application is closed'
 
 $null = Invoke-Checked $uninstaller '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
 Assert (Wait-Until 40 { -not (Test-Path $app) }) 'application folder is removed'
-Assert ((Get-Task).Count -eq 0) 'daily task is removed'
+Assert (@(Get-Task).Count -eq 0) 'daily task is removed'
 Assert (-not (Test-Path -LiteralPath $link)) 'shortcut is removed'
 Assert (Test-Path -LiteralPath "$data\keep.txt") 'personal data is kept'
