@@ -34,14 +34,23 @@ class VisualDiversityTest(unittest.TestCase):
         self.assertLess(result["target"]["warmth"], 0)
         self.assertLess(result["target"]["chroma"], .3)
 
-    def test_illustrated_style_cluster_requests_a_material_break(self):
-        result = guidance([], recent_styles=[
-            "Detailed gouache-style illustration in cobalt and lilac",
-            "Hand-cut paper diorama with bright fantasy architecture",
-        ], rng=random.Random(3))
-        self.assertTrue(result["styleBreak"])
+    def test_style_break_names_only_the_newest_looks(self):
+        result = guidance([], recent_styles=[f"Documentary photo {i}" for i in range(4)] + ["Old gouache"],
+                          rng=random.Random(3))
         self.assertIn("STYLE BREAK", result["text"])
-        self.assertIn("observational photography", result["text"])
+        self.assertIn("(1) Documentary photo 0", result["text"])
+        self.assertIn("(4) Documentary photo 3", result["text"])
+        # A month-old look must not keep steering every new image.
+        self.assertNotIn("gouache", result["text"])
+        self.assertIn("STYLE BREAK", guidance([], rng=random.Random(3))["text"])
+
+    def test_premise_initials_and_hue_are_drawn_locally(self):
+        draws = [guidance([], rng=random.Random(i)) for i in range(60)]
+        self.assertGreater(len({(d["draw"]["subject"], d["draw"]["setting"]) for d in draws}), 50)
+        self.assertGreater(len({d["draw"]["hue"] for d in draws}), 10)
+        first = draws[0]
+        self.assertIn(f"the setting starts with {first['draw']['setting']}", first["text"])
+        self.assertIn(f"The dominant color is {first['draw']['hue']}", first["text"])
 
     def test_no_history_still_varies_and_ignores_outside_files(self):
         results = [guidance([],rng=random.Random(i))["target"] for i in range(30)]
@@ -61,8 +70,8 @@ class RecentContextTest(unittest.TestCase):
         records = [self.record(f"Scene {i}", style=f"Style {i}", reportedImagePrompt="long prompt") for i in range(6)]
         result = recent_context(records)
         self.assertEqual([r["style"] for r in result], [f"Style {i}" for i in range(6)])
-        self.assertEqual([r.get("imagePrompt") for r in result], ["long prompt"] * 4 + [None, None])
-        self.assertEqual(set(result[0]), {"concept", "favorite", "rating", "style", "imagePrompt"})
+        self.assertEqual([r.get("imagePrompt") for r in result], [None] * 6)
+        self.assertEqual(set(result[0]), {"concept", "favorite", "rating", "style"})
 
     def test_legacy_records_fall_back_to_prompt_for_newest_few_only(self):
         records = [self.record(f"Scene {i}", reportedImagePrompt="x" * 2000) for i in range(6)]
@@ -82,7 +91,7 @@ class RecentContextTest(unittest.TestCase):
         entries = recent_context([self.record("Scene", plannedStyle="Ink", plannedImagePrompt="Plan"),
                                   self.record("Other", style="Photo", reportedImagePrompt="Actual", plannedStyle="Ink", plannedImagePrompt="Plan")])
         self.assertEqual(entries[0]["plannedStyle"], "Ink")
-        self.assertEqual(entries[0]["plannedImagePrompt"], "Plan")
+        self.assertNotIn("plannedImagePrompt", entries[0])
         self.assertNotIn("style", entries[0])
         self.assertNotIn("plannedStyle", entries[1])
         self.assertNotIn("plannedImagePrompt", entries[1])
@@ -96,6 +105,10 @@ class RecentContextTest(unittest.TestCase):
         self.assertEqual([r["concept"] for r in result[:4]], [f"Scene {i}" for i in range(4)])
         self.assertEqual([(r["concept"], r["rating"]) for r in result[-2:]],
                          [("Scene 37", "dislike"), ("Scene 38", "like")])
+
+    def test_placeholder_caption_is_not_sent_as_history(self):
+        entry = recent_context([self.record("ParallelLife wallpaper (Codex did not return a valid description).", style="Ink")])[0]
+        self.assertEqual(entry, {"favorite": False, "rating": None, "style": "Ink"})
 
     def test_records_without_generation_data_and_limit(self):
         records = [{"concept": f"Scene {i}", "favorite": True, "rating": "like"} for i in range(40)]

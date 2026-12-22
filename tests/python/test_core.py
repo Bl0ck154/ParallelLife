@@ -186,26 +186,28 @@ class CoreTest(unittest.TestCase):
         for roll in (0, 99):
             prior, seen = None, set()
             for _ in range(200):
-                result = direction("Director", date(2026, 11, 27), prior, (roll,) * 4)
+                result = direction("Director", date(2026, 11, 27), prior, (roll,) * 5)
                 prior = json.loads(json.dumps(result["rotation"]))
                 seen.update(prior["selected"].items())
                 self.assertLess(max(prior["misses"].values()), 40)
-            self.assertEqual(len(seen), 13)
+            self.assertEqual(len(seen), 18)
 
     def test_creative_preserves_rotation_and_prompt(self):
-        summer = direction("Director", date(2026, 6, 1), rolls=(99,99,99,99))
-        self.assertEqual(summer["rotation"]["selected"], dict.fromkeys(("creative","presence","season","detail"), "free"))
+        summer = direction("Director", date(2026, 6, 1), rolls=(99,) * 5)
+        self.assertEqual(summer["rotation"]["selected"], dict.fromkeys(("creative","presence","season","detail","rendering"), "free"))
         self.assertTrue(summer["text"].startswith("Director\n\nLocal calendar date: 2026-06-01 (Monday)."))
-        christmas = direction("Director", date(2026, 12, 25), rolls=(0,0,30,0))
+        christmas = direction("Director", date(2026, 12, 25), rolls=(0,0,20,0,0))
         self.assertEqual(christmas["rotation"]["selected"]["season"], "seasonal")
         self.assertIn("Creative nudge: be delightfully unhinged.", christmas["text"])
+        self.assertIn("must look like a real photograph", christmas["text"])
+        self.assertIn("rendering=photographic", christmas["text"])
         aged = direction("Director", date(2026, 6, 1),
-                         {"misses": {"creative.sexuality": 100}}, rolls=(99,99,99,99))
-        self.assertEqual(aged["creativeMode"], "sexuality")
-        self.assertEqual(aged["rotation"]["misses"]["creative.sexuality"], 0)
-        for roll, mode in ((0, "unhinged"), (10, "sexuality"), (18, "location"), (25, "occasion"), (32, "novelty")):
+                         {"misses": {"creative.glamour": 100}}, rolls=(99,) * 5)
+        self.assertEqual(aged["creativeMode"], "glamour")
+        self.assertEqual(aged["rotation"]["misses"]["creative.glamour"], 0)
+        for roll, mode in ((0, "unhinged"), (10, "glamour"), (18, "location"), (25, "occasion"), (32, "novelty")):
             with self.subTest(mode=mode):
-                selected = direction("Director", date(2026, 6, 1), rolls=(roll,99,99,99))
+                selected = direction("Director", date(2026, 6, 1), rolls=(roll,99,99,99,99))
                 self.assertEqual(selected["creativeMode"], mode)
                 self.assertIn("creative=" + mode, selected["text"])
                 self.assertIn("actual image-tool prompt", selected["text"])

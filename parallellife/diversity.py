@@ -10,6 +10,13 @@ from PIL import Image
 from .state import plain
 
 
+WARM_HUES = ("crimson", "brick red", "burnt orange", "amber", "lemon yellow", "olive", "rose pink", "chocolate brown")
+# What the initial applies to; without it nearly every scene paired the person with an animal.
+DRAW_KINDS = ("an object", "an object", "a structure or vehicle", "a natural phenomenon", "another human character",
+              "an animal")
+COOL_HUES = ("emerald", "sage green", "teal", "sky blue", "cobalt", "indigo", "violet", "slate gray")
+
+
 def signature(path: Path) -> dict[str, float]:
     """Describe actual rendered wallpaper colors, not the model's claimed style."""
     plain(path)
@@ -56,16 +63,20 @@ def recent_context(records: list[dict], limit: int = 30, prompts: int = 4) -> li
     result = []
     for index, record in enumerate(selected):
         entry = {key: record.get(key) for key in ("concept", "favorite", "rating")}
+        if str(entry["concept"]).startswith("ParallelLife wallpaper (Codex did not return"):
+            del entry["concept"]  # placeholder caption: says nothing about the image
         generation = record.get("generation")
         generation = generation if isinstance(generation, dict) else {}
         style, prompt = generation.get("style"), generation.get("reportedImagePrompt")
         if isinstance(style, str) and style.strip():
             entry["style"] = style.strip()
-        if index < prompts and isinstance(prompt, str) and prompt.strip():
+        elif index < prompts and isinstance(prompt, str) and prompt.strip():
+            # Full old prompts invite imitation, so they only stand in for a missing style.
             entry["imagePrompt"] = prompt.strip()[:1600]
         for report, planned, max_len in (("style", "plannedStyle", 300), ("imagePrompt", "plannedImagePrompt", 1600)):
             value = generation.get(planned)
-            if index < prompts and report not in entry and isinstance(value, str) and value.strip():
+            if (index < prompts and report not in entry and not (report == "imagePrompt" and
+                    ("style" in entry or "plannedStyle" in entry)) and isinstance(value, str) and value.strip()):
                 entry[planned] = value.strip()[:max_len]
         observed = generation.get("visualObserved")
         if isinstance(observed, dict):
@@ -83,10 +94,14 @@ def guidance(recent: list[dict[str, float]], *, recent_styles: list[str] | None 
     rng = rng or random.SystemRandom()
     baseline = {key: mean(x[key] for x in recent) for key in ("lightness", "warmth", "chroma")} if recent else None
     if baseline:
-        # Contrast against observed images, not merely different text concepts.
-        bright = baseline["lightness"] < .5
-        warm = baseline["warmth"] < 0
-        vivid = baseline["chroma"] < .34
+        # Contrast against observed images, not merely different text concepts. Only a clear
+        # cluster forces the opposite; otherwise each axis is free, so the palette does not
+        # swing back and forth between the same two extremes.
+        def contrast(value: float, low: float, high: float) -> bool:
+            return value < low or (value <= high and rng.random() >= .5)
+        bright = contrast(baseline["lightness"], .36, .64)
+        warm = contrast(baseline["warmth"], -.1, .1)
+        vivid = contrast(baseline["chroma"], .2, .42)
     else:
         bright, warm, vivid = (rng.random() >= .5 for _ in range(3))
     # Vary spatial emphasis independently; no fixed subject, story, genre or style.
@@ -96,24 +111,24 @@ def guidance(recent: list[dict[str, float]], *, recent_styles: list[str] | None 
         "chroma": round(rng.uniform(.38,.60) if vivid else rng.uniform(.08,.27), 2),
         "horizontalEmphasis": round(rng.uniform(.08,.92), 2),
     }
-    styles = [style.lower() for style in (recent_styles or []) if isinstance(style, str) and style.strip()]
-    illustrated_words = ("illustrat", "gouache", "pastel", "paper", "vellum", "stained-glass",
-                         "cyanotype", "painterly", "woodcut", "screenprint", "collage", "fantasy")
-    illustrated_cluster = sum(any(word in style for word in illustrated_words) for style in styles) >= 2
-    style_break = (
-        "STYLE BREAK: the recent wallpapers form an illustrated fantasy cluster. Choose a materially "
-        "different rendering family for this image, such as observational photography, documentary realism, "
-        "restrained monochrome graphic design, clean geometric 3D, or an austere ink-based treatment. "
-        "Do not use painterly illustration, steampunk ornament, stained glass, paper diorama, glowing fantasy "
-        "architecture or a look-alike variant of the recent cluster. The subject remains completely open."
-        if illustrated_cluster else
-        "STYLE BREAK: choose a rendering medium and surface treatment that is visibly unlike the recent "
-        "wallpapers. Consider a different level of realism, material, texture and camera language. Do not "
-        "hide a repeated illustration formula behind a new subject."
+    # Only the newest looks matter: judging a month of history kept one correction
+    # switched on for weeks and turned it into the next monotonous series.
+    styles = [style.strip() for style in (recent_styles or []) if isinstance(style, str) and style.strip()][:4]
+    style_break = "STYLE BREAK: make a visibly different kind of picture from the newest wallpapers"
+    if styles:
+        style_break += ", whose looks were: " + "; ".join(f"({i}) {style[:240]}" for i, style in enumerate(styles, 1))
+    style_break += (
+        ". Do not repeat their medium together with their kind of scene, camera distance or number of people. "
+        "Do not hide a repeated formula behind a new subject or place."
     )
+    # Asked to "be different", a model still returns to its few favourite ideas, so the
+    # randomness is drawn here. Letters and a hue add it without any catalog of subjects.
+    letters = {key: rng.choice("ABCDEFGHIKLMNOPRSTW") for key in ("subject", "setting", "action", "medium")}
+    kind = rng.choice(DRAW_KINDS)
+    hue = rng.choice(WARM_HUES if warm else COOL_HUES)
     text = (
         "VISUAL NOVELTY: the subject and setting are completely open, but do not recycle the visual "
-        "formula of recent wallpapers. Invent a fundamentally different visual language and story. "
+        "formula of recent wallpapers. "
         f"Prefer {'high-key, luminous' if bright else 'low-key, subdued'} overall lighting; "
         f"{'warm-leaning' if warm else 'cool-leaning'} color relationships; "
         f"{'more saturated' if vivid else 'more restrained'} chroma. "
@@ -128,6 +143,12 @@ def guidance(recent: list[dict[str, float]], *, recent_styles: list[str] | None 
         "Keep recognizable identity and practical desktop readability. These are exploratory directions, "
         "not a prescribed genre or fixed scenario; choose the specific visual approach yourself.\n\n"
         + style_break
+        + "\n\nRANDOM DRAW (this image only): build the premise from these initials instead of the first idea that "
+        f"comes to mind. Besides the reference person, the scene centers on {kind} starting with {letters['subject']}; the setting "
+        f"starts with {letters['setting']}, and the main action starts with {letters['action']} (all in English). "
+        f"If the image is not a photograph, its medium starts with {letters['medium']}. The dominant color is {hue}. "
+        "Prefer unexpected words over the obvious ones and make them belong together in one coherent, appealing scene. "
+        "The selected creative emphasis still leads. Never mention the initials or show letters in the image."
     )
-    return {"target": target, "recentMean": baseline, "sampleCount": len(recent),
-            "styleBreak": illustrated_cluster, "text": text}
+    return {"target": target, "draw": {**letters, "kind": kind, "hue": hue}, "recentMean": baseline, "sampleCount": len(recent),
+            "text": text}

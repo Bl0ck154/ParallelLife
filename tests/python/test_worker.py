@@ -109,7 +109,7 @@ class WorkerTest(unittest.TestCase):
         self.assertNotIn("generation", history_at(self.root)[1])
         self.assertEqual(self.invoke(job_id=str(uuid4())), 0)
         entry = self.calls[-1][1][0]
-        self.assertEqual(entry["plannedImagePrompt"], "Intended scene")
+        self.assertNotIn("plannedImagePrompt", entry)  # the style already describes the look
         self.assertEqual(entry["plannedStyle"], "Intended ink")
         self.assertNotIn("style", entry)
         self.assertNotIn("imagePrompt", entry)
