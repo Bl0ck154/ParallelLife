@@ -237,6 +237,8 @@ def main():
                         app.feedback(rating, next(r for r in app.records if r["id"] == older))
                         window.update_idletasks()
                         assert app.process is None and app.pages["gallery"] is panel
+                        rated = next(r for r in app.records if r["id"] == older)["rating"]
+                        assert bool(panel.badges[1].winfo_manager()) == bool(rated and app.small_emoji)
                         assert app.gallery_selected_id == older
                         assert previews[0].photo is photo
                         assert (previews[0].winfo_width(), previews[0].winfo_height()) == size

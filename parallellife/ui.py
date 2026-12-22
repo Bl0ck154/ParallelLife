@@ -146,6 +146,7 @@ class App:
         line, hover, soft = "#e1e4ec", "#eef0f5", "#eef0ff"
         self.palette = {"bg": bg, "ink": ink, "muted": muted, "accent": accent, "line": line, "soft": soft}
         self.emoji = emoji_images()
+        self.small_emoji = emoji_images(16)
         window.configure(bg=bg)
         default = font.nametofont("TkDefaultFont", root=window)
         family = "Segoe UI" if os.name == "nt" else default.actual("family")
@@ -587,10 +588,20 @@ class App:
         def card_text(record):
             concept = record["concept"]
             title = concept[:34].rstrip() + ("…" if len(concept) > 34 else "")
-            # Words, not emoji: the first emoji in a Tk label costs a quarter of a second of font search.
-            marks = ("★ " if record["favorite"] else "") + {"like": "Liked", "dislike": "Disliked"}.get(record["rating"], "")
+            marks = "★" if record["favorite"] else ""
+            if record["rating"] and not self.small_emoji:
+                marks += " " + rating_symbol(record["rating"], True)
             date = caption_meta(record).split("   ·   ")[0].split(",")[0]
             return f"{title}\n{date}  {marks}".rstrip()
+        badges = panel.badges = []
+        def show_badge(i):
+            # A picture, not text: the first emoji in Tk text costs a quarter of a second of font search.
+            image = self.small_emoji.get(records[i]["rating"])
+            if image:
+                badges[i].configure(image=image[1])
+                badges[i].place(relx=1, rely=1, x=-8, y=-8, anchor="se")
+            else:
+                badges[i].place_forget()
         for i, record in enumerate(records):
             card = tk.Button(items, text=card_text(record),
                              compound="left", anchor="w", justify="left", wraplength=150,
@@ -601,6 +612,11 @@ class App:
             card.bind("<MouseWheel>", lambda e: list_canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
             card.bind("<Double-Button-1>", lambda _, i=i: self.open_image(records[i]))
             cards.append(card)
+            badge = tk.Label(card, bg="#ffffff", borderwidth=0)
+            badge.bind("<Button-1>", lambda _, i=i: select(i))
+            badge.bind("<Double-Button-1>", lambda _, i=i: self.open_image(records[i]))
+            badges.append(badge)
+            show_badge(i)
             try:
                 path = gallery_image(self.root, record)
             except (OSError, ValueError):
@@ -624,7 +640,9 @@ class App:
             record = selected()
             self.gallery_selected_id = record["id"] if record else None
             for i, card in enumerate(cards):
-                card.configure(bg=self.palette["soft"] if i == index else "#ffffff")
+                fill = self.palette["soft"] if i == index else "#ffffff"
+                card.configure(bg=fill)
+                badges[i].configure(bg=fill)
             change()
         def draw(_=None):
             w,h = preview.winfo_width(),preview.winfo_height()
@@ -662,10 +680,11 @@ class App:
                 button.configure(**self.rating_look(key, active),
                                  state="normal" if record and not panel.feedback_busy else "disabled")
         def sync_records(updated):
-            for i, record in enumerate(updated):
-                if records[i] != record:
-                    cards[i].configure(text=card_text(record))
+            changed = [i for i, record in enumerate(updated) if records[i] != record]
             records[:] = updated
+            for i in changed:
+                cards[i].configure(text=card_text(records[i]))
+                show_badge(i)
             change(redraw=False)
         panel.sync_records = sync_records
         def export():
