@@ -117,8 +117,8 @@ class App:
         self.checking = False
         self.synthetic_check = False
         self.auth_report = None
-        self.login_process = None
-        self.auth_text = tk.StringVar(value="Codex: checking existing sign-in…")
+        self.install_button = None
+        self.auth_text = tk.StringVar(value="Codex: checking…")
         self.test_text = tk.StringVar(value="")
         self.last_diagnostic = None
         self.probe_after = None
@@ -676,7 +676,9 @@ class App:
         ttk.Button(probe_actions, text="Check connection", command=self.auto_probe).pack(side="left")
         ttk.Button(probe_actions, text="Test image generation", command=self.smoke).pack(side="left", padx=8)
         ttk.Button(probe_actions, text="Copy diagnostic", command=self.copy_diagnostic).pack(side="left")
-        ttk.Button(form, text="Install / sign in to Codex", command=self.sign_in).pack(anchor="w", pady=(6, 0))
+        self.install_button = ttk.Button(form, text="Install Codex",
+                                         command=lambda: webbrowser.open("https://developers.openai.com/codex/cli"))
+        self.show_install()
         ttk.Label(probe_actions, textvariable=self.test_text, wraplength=360, style="Muted.TLabel").pack(side="left", padx=10)
         form = ttk.LabelFrame(panel, text="Reference photos & privacy", padding=(12, 8))
         form.pack(fill="x", pady=(0,8), before=codex_form)
@@ -809,26 +811,15 @@ class App:
             self.scheduler_queue.put(summary)
         threading.Thread(target=work, daemon=True).start()
 
-    def sign_in(self):
-        """Use the official CLI for a user-initiated ChatGPT sign-in."""
-        if self.login_process is not None and self.login_process.poll() is None:
+    def show_install(self, *_):
+        """Codex on this computer is the only requirement; offer to install it only when it is absent."""
+        button = self.install_button
+        if button is None or not button.winfo_exists():
             return
-        from .runtime import Runtime, codex_home, RuntimeError as CodexRuntimeError
-        report = self.auth_report or {}
-        candidate = next((entry for entry in report.get("candidates", [])
-                          if entry.get("version") and entry.get("executable")), None)
-        if os.name != "nt" or not candidate:
-            webbrowser.open("https://developers.openai.com/codex/cli")
-            return
-        try:
-            runtime = Runtime(Path(candidate["executable"]), codex_home(os.environ, Path.home(), platform.system()),
-                              "auto", candidate["version"])
-            self.login_process = subprocess.Popen(
-                [str(runtime.executable), *runtime.auth_args, "-c", 'forced_login_method="chatgpt"', "login"],
-                cwd=self.checkout, env=runtime.environment(), creationflags=subprocess.CREATE_NEW_CONSOLE)
-            self.auth_text.set("Codex: complete sign-in in the opened window.")
-        except (OSError, CodexRuntimeError):
-            self.alert("Could not start the official Codex sign-in. See the Codex installation instructions.")
+        if (self.auth_report or {}).get("code") in ("not_found", "unsupported"):
+            button.pack(anchor="w", pady=(8, 0))
+        else:
+            button.pack_forget()
 
     def updates_page(self):
         if "updates" not in self.pages:
@@ -907,7 +898,7 @@ class App:
 
     def update_idle(self):
         # Cross-process generation locks are acquired inside install().
-        return self.process is None and not self.checking and not self.scheduler_busy and self.login_process is None
+        return self.process is None and not self.checking and not self.scheduler_busy
 
     def install_update(self):
         if self.update_busy or not self.update_result or self.update_result.state != "available":
@@ -986,7 +977,7 @@ class App:
     def runtime_changed(self, *_):
         self.auth_report = None
         self.last_diagnostic = None
-        self.auth_text.set("Codex: checking existing sign-in…")
+        self.auth_text.set("Codex: checking…")
         self.test_text.set("")
         if self.probe_after is not None:
             self.window.after_cancel(self.probe_after)
@@ -1011,7 +1002,7 @@ class App:
         if synthetic:
             self.test_text.set("Testing synthetic image delivery…")
         else:
-            self.auth_text.set("Codex: checking existing sign-in…")
+            self.auth_text.set("Codex: checking…")
         explicit = self.codex.get()
         def work():
             try:
@@ -1069,9 +1060,6 @@ class App:
                 self.check_schedule()
         except queue.Empty:
             pass
-        if self.login_process is not None and self.login_process.poll() is not None:
-            self.login_process = None
-            self.auto_probe()
         if self.poll_updates():
             return
         try:
@@ -1084,6 +1072,7 @@ class App:
                     self.test_text.set(diagnostic_summary(result, True))
                 else:
                     self.auth_report = result
+                    self.show_install()
                     self.auth_text.set("Codex: " + diagnostic_summary(result))
             if self.recheck_pending:
                 self.recheck_pending = False

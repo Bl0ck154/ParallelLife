@@ -2,6 +2,11 @@
 
 Read PLAN.md, CONTRACT.md and the assigned issue before editing. Work from main in your own branch/worktree. Use a separate PR per package. File ownership is a coordination aid, not a prohibition on improving the design. If a change affects another package or a shared interface, document the proposal in your PR and communicate it to the lead; continue independent work or provide a compatible adapter rather than silently breaking other agents. The lead resolves cross-package decisions and merges.
 
+## How the application gets its AI (settled by the owner, do not redesign)
+- ParallelLife uses the Codex already installed on the computer, and nothing else. Users never connect an AI service, sign in, enter a key or create an account in ParallelLife.
+- Codex is on the computer: the application just works with it. Codex is not on the computer: the application cannot generate, says so, and offers to install Codex. There is no third state to design for.
+- Do not add or propose sign-in buttons, account steps, connection wizards, API keys or other providers. If the installed Codex itself does not work, pass on its message; fixing it is done in Codex, not here.
+
 ## Product goals and engineering discretion
 - One user's Windows PC. Aim for a lightweight, maintainable app and easy updates. Python + Tkinter + Pillow is the shared implementation; retain only necessary OS adapters. Agents may choose another language, framework, storage, dependency, packaging or scheduling approach when it materially simplifies the product or improves reliability. There is no source-size cap. Explain the tradeoffs, installation/update burden and integration impact in the PR. Prefer the simplest effective solution; do not introduce infrastructure just because it is available. The production server is not the target runtime.
 - No fixed subject catalogs, scenario templates, genre quotas or style menus for the creative model. Optional randomized creative, composition and realism nudges may encourage variety without restricting subject matter. Director.md is the starting creative direction; agents may improve it without adding fixed scenario lists. Personal feedback and history may inform novelty without narrowing the creative space to fixed buckets.

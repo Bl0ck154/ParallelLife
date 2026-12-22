@@ -61,7 +61,7 @@ def main():
                     window.update()
                     if not predicate():
                         time.sleep(.02)
-                assert predicate(), "automatic sign-in status was not updated"
+                assert predicate(), "automatic Codex status was not updated"
             try:
                 until(lambda: app.auth_report is not None)
                 assert calls == [""], calls
@@ -108,7 +108,7 @@ def main():
                 window.update_idletasks()
                 assert app.current_page == "updates"
                 assert str(app.update_buttons[1].cget("state")) == "normal"
-                assert "Signed in with ChatGPT" in app.auth_text.get()
+                assert "Codex: Ready" in app.auth_text.get()
                 # Capture synthetic screens on the virtual display for visual QA.
                 capture_dir = os.environ.get("PARALLELLIFE_UI_SCREENSHOTS")
                 if capture_dir:
@@ -123,7 +123,15 @@ def main():
                 app.settings_window()
                 window.update_idletasks()
                 assert app.current_page == "settings"
-                assert "Signed in with ChatGPT" in app.auth_text.get()
+                # Codex present: nothing to do. Codex absent: the only offer is to install it.
+                assert not app.install_button.winfo_manager()
+                ready, app.auth_report = app.auth_report, {"ok": False, "code": "not_found"}
+                app.show_install()
+                assert app.install_button.winfo_manager() == "pack"
+                app.auth_report = ready
+                app.show_install()
+                assert not app.install_button.winfo_manager()
+                assert "Codex: Ready" in app.auth_text.get()
                 app.gallery()
                 window.update_idletasks()
                 assert app.current_page == "gallery"
@@ -187,7 +195,7 @@ def main():
                 app.codex.set("alternate")
                 until(lambda: app.auth_report is not None)
                 assert calls == ["", "alternate"], calls
-                assert "Signed in with ChatGPT" in app.auth_text.get()
+                assert "Codex: Ready" in app.auth_text.get()
                 smoke.assert_not_called()
                 install.assert_not_called()
                 # An explicit opt-out must prevent an idle automatic install.

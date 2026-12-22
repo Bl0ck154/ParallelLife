@@ -1,14 +1,21 @@
 # ParallelLife
 
-One Python desktop application for personalized AI wallpapers on Windows, macOS and Linux (GNOME). It uses the official installed Codex CLI and its existing ChatGPT sign-in, not an API key or a second account.
+One Python desktop application for personalized AI wallpapers on Windows, macOS and Linux (GNOME).
 
-One Python worker for manual generation, scheduled changes and feedback. Generation is enabled by default; only the ordinary installed Codex runtime, ChatGPT sign-in and reference consent are required. The offline test matrix does not establish real generation or desktop behavior on the owner's machine.
+## How it works
+
+ParallelLife generates images with **the Codex that is already installed on your computer**. There is nothing to connect: no sign-in, no API key and no account inside ParallelLife.
+
+- **Codex is installed:** it just works.
+- **Codex is not installed:** install Codex first. Settings shows an **Install Codex** button only in this case.
+
+One Python worker for manual generation, scheduled changes and feedback. Generation is enabled by default; only the ordinary installed Codex and reference consent are required. The offline test matrix does not establish real generation or desktop behavior on the owner's machine.
 
 ## Run the application
 
 **Windows quick setup:** download [Setup.cmd](https://raw.githubusercontent.com/Bl0ck154/ParallelLife/main/Setup.cmd) (save the file and run it). It installs Git if necessary (through WinGet, or on a clean Windows 10 without WinGet by downloading the official portable MinGit, checked against its published SHA-256), clones the official repository into `%LOCALAPPDATA%/Programs/ParallelLife`, and runs the same source installer. For an existing source checkout, double-click `Install.cmd` instead. It discovers Python 3.11+ with Tkinter (or installs official Python 3.12 through WinGet, or without WinGet from the signature-checked python.org installer), creates a checkout-local `.venv`, installs the requirements, adds a per-user Start menu shortcut, offers to install the official Codex CLI if no runtime is found, and opens ParallelLife. Repeat setup to repair dependencies. It does not modify existing photographs, history, Codex sign-in or scheduled tasks. The setup creates a Git clone for in-app updates; no Git commands are required. Run `Uninstall.cmd` from the application folder to remove its scheduled task and shortcut. The default installation folder is removed only if it has no local modifications or extra user files; personal data and the shared Codex installation are kept. This is a lightweight source-based installer rather than an executable bundle.
 
-For manual setup on any platform, install Python 3.11 or newer with Tkinter. On Linux, your distribution may package Tkinter separately (for example, python3-tk on Ubuntu). Install the official Codex CLI (0.163.0 or newer) and sign in with ChatGPT if not already signed in.
+For manual setup on any platform, install Python 3.11 or newer with Tkinter. On Linux, your distribution may package Tkinter separately (for example, python3-tk on Ubuntu). Codex (0.163.0 or newer) must be installed on the computer.
 
 Clone the repository with Git (an extracted archive does not support in-app updates) and, from the checkout, install the small Python dependencies once:
 
@@ -25,7 +32,7 @@ The UI reads the existing gallery and provides a proportional wallpaper preview.
 
 ## Check Codex
 
-ParallelLife automatically checks existing Codex sign-in in the background when launched and when the runtime selection changes. The main window shows the result. Codex Desktop does not need to be open. Settings offers **Retry connection** only for troubleshooting and **Copy diagnostic** for a sanitized report, not credentials.
+ParallelLife automatically finds the installed Codex when launched and when the program selection changes. Settings shows the result. Codex Desktop does not need to be open. Settings offers **Check connection** only for troubleshooting and **Copy diagnostic** for a sanitized report, not credentials.
 
 **Test image generation** is an explicit online diagnostic using a temporary synthetic reference. It may use quota. It never uses personal photos or applies wallpaper. A successful result establishes image delivery. The test is optional and is never required to enable normal generation.
 

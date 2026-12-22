@@ -95,9 +95,9 @@ def diagnostic_summary(report: dict, synthetic: bool = False) -> str:
                 return f"Synthetic image received: {size[0]} × {size[1]}."
             return "Synthetic image test passed."
         selected = report.get("selected", {})
-        return f"Signed in with ChatGPT · {selected.get('version', '')} · {selected.get('store', '')}"
+        return f"Ready · {selected.get('version', '')} · {selected.get('store', '')}"
     if report.get("authOk"):
-        return "Signed in with ChatGPT, but required CLI capabilities are missing. Copy diagnostic for details."
+        return "This Codex version lacks required features. Update Codex on this computer."
     return str(report.get("message") or report.get("code") or "Codex diagnostic failed.")[:400]
 
 
