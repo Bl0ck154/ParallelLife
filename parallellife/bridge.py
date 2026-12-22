@@ -17,7 +17,7 @@ from .processes import hidden_process_options
 
 from .runtime import Runtime, select_runtime
 from .images import decode
-from .state import plain
+from .state import PHOTOS_PER_IMAGE, plain
 
 
 class GenerationError(Exception):
@@ -196,7 +196,7 @@ def prepare(runtime: Runtime, job: Path, refs: list[Path], director: str,
     plain(job)
     if not job.is_absolute() or job == Path(job.anchor) or not director.strip():
         raise GenerationError("Expected a dedicated absolute job directory and director.")
-    if not 1 <= len(refs) <= 5 or len(set(refs)) != len(refs):
+    if not 1 <= len(refs) <= PHOTOS_PER_IMAGE or len(set(refs)) != len(refs):
         raise GenerationError("Expected one to five distinct staged references.")
     if any(type(n) is not int or not 1 <= n <= 65535 for n in size):
         raise GenerationError("Invalid display size.")

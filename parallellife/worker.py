@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import shutil
 import tempfile
 import time
@@ -19,7 +20,7 @@ from .creative import direction
 from .runtime import RuntimeError as CodexRuntimeError
 from .images import decode
 from .diversity import guidance, history_signatures, recent_context, signature
-from .state import consent_matches, due, plain, read_settings, timestamp
+from .state import MAX_PHOTOS, PHOTOS_PER_IMAGE, consent_matches, due, plain, read_settings, timestamp
 
 
 def directory(path: Path) -> Path:
@@ -226,8 +227,8 @@ def stage_references(root: Path, job: Path, settings: dict) -> list[Path]:
     source = root / "references"
     plain(source)
     files = sorted(p for p in source.iterdir() if p.suffix.lower() in (".png", ".jpg", ".jpeg"))
-    if not 1 <= len(files) <= 5:
-        raise ValueError("Expected 1-5 reference images.")
+    if not 1 <= len(files) <= MAX_PHOTOS:
+        raise ValueError(f"Expected 1-{MAX_PHOTOS} reference images.")
     staged = directory(job / "references")
     refs = []
     for path in files:
@@ -237,13 +238,19 @@ def stage_references(root: Path, job: Path, settings: dict) -> list[Path]:
         dest = staged / (str(uuid4()) + path.suffix.lower())
         with path.open("rb") as src, dest.open("xb") as dst:
             shutil.copyfileobj(src, dst)
-        with decode(dest):
-            pass
         refs.append(dest)
     # Check exact bytes sent, not just original source filenames.
     if not consent_matches(settings, refs):
         raise ValueError("Reference consent no longer matches the files.")
-    return refs
+    # A different handful each time: every photo gets its turn within the limit of the image tool.
+    chosen = random.sample(refs, min(len(refs), PHOTOS_PER_IMAGE))
+    for path in refs:
+        if path in chosen:
+            with decode(path):
+                pass
+        else:
+            path.unlink()
+    return chosen
 
 
 def crop(source: Path, target: Path, size: tuple[int, int]) -> tuple[int, int]:

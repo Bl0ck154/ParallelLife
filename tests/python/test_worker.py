@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -71,6 +72,26 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(self.invoke(mode="feedback", feedback_id=self.job, rating="like"), 0)
         self.assertEqual(history_at(self.root)[0]["rating"], "like")
+
+    def test_many_photos_take_turns_within_the_image_tool_limit(self):
+        for i in range(8):
+            Image.new("RGB", (40 + i, 60), "green").save(self.refs / f"more{i}.png")
+        settings = {**self.settings, "consentFingerprint": fingerprint(list(self.refs.iterdir()))}
+        atomic_json(self.root / "settings.json", settings)
+        used = []
+        def generate(job, refs, *args):
+            self.assertEqual(len(refs), 5)
+            self.assertEqual(set(refs), set((job / "references").iterdir()))
+            used.append(frozenset(hashlib.sha256(ref.read_bytes()).hexdigest() for ref in refs))
+            return self.fake(job, refs, *args)
+        for _ in range(6):
+            self.assertEqual(self.invoke(generate=generate, job_id=str(uuid4())), 0)
+        self.assertTrue(all(len(photos) == 5 for photos in used))
+        self.assertGreater(len(set(used)), 1)
+        # A photo added without permission stops generation, whichever photos would be picked.
+        Image.new("RGB", (99, 99), "blue").save(self.refs / "new.png")
+        self.assertNotEqual(self.invoke(generate=generate, job_id=str(uuid4())), 0)
+        self.assertEqual(len(used), 6)
 
     def test_wallpaper_names_legacy_and_timestamped(self):
         from datetime import datetime, timezone

@@ -40,7 +40,7 @@ python -m pip install -r requirements.txt
 
 The UI reads the existing gallery and provides a proportional wallpaper preview. Home, Gallery, Photos and Settings are internal pages in one window. Double-click a picture, or use Open in viewer, to open the original with the system viewer.
 
-**Photos** is where you add the one to five photos of yourself, allow Codex to use them, and remove them. Files placed directly in the photos folder appear there too.
+**Photos** is where you add photos of yourself (choose several at once, up to 50), allow Codex to use them, and remove them. The image tool inside Codex accepts five photos per picture, so with more than five each new wallpaper uses a random five. Files placed directly in the photos folder appear there too.
 
 Glamour and romance may occasionally appear, always tasteful and non-explicit. `python -m parallellife setup --glamour off` makes new images avoid them altogether.
 

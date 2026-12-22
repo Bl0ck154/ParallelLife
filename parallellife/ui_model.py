@@ -3,7 +3,7 @@ from pathlib import Path
 import hashlib
 import shutil
 from uuid import uuid4
-from .state import consent_matches, fingerprint, plain
+from .state import MAX_PHOTOS, consent_matches, fingerprint, plain
 from .worker import canonical_id, directory, wallpaper_file_id
 from .images import decode
 
@@ -32,12 +32,15 @@ def import_references(root: Path, selected: list[Path]) -> int:
         checksum = digest(path)
         if checksum in hashes:
             continue
-        with decode(path):
-            pass
+        try:
+            with decode(path):
+                pass
+        except (OSError, ValueError):
+            raise ValueError(f"{path.name} could not be read as a photo. Nothing was added.") from None
         hashes.add(checksum)
         additions.append(path)
-    if len(existing) + len(additions) > 5:
-        raise ValueError("Codex reference selection supports up to five photos. Remove a photo before adding another.")
+    if len(existing) + len(additions) > MAX_PHOTOS:
+        raise ValueError(f"ParallelLife keeps up to {MAX_PHOTOS} photos. Nothing was added.")
     if not additions:
         return 0
     folder = directory(root / "references")
@@ -63,7 +66,7 @@ def remove_reference(root: Path, settings: dict, path: Path) -> dict:
     paths = references(root)
     if path not in paths:
         raise ValueError("This photo is no longer in the folder.")
-    allowed = len(paths) <= 5 and consent_matches(settings, paths)
+    allowed = len(paths) <= MAX_PHOTOS and consent_matches(settings, paths)
     plain(path)
     path.unlink()
     rest = [other for other in paths if other != path]

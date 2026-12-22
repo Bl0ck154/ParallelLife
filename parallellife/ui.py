@@ -23,7 +23,7 @@ from . import updater
 
 from .doctor import diagnose, synthetic_image
 from .desktop import DesktopError, copy_wallpaper_image
-from .state import consent_matches, fingerprint, plain, read_settings
+from .state import MAX_PHOTOS, PHOTOS_PER_IMAGE, consent_matches, fingerprint, plain, read_settings
 from .worker import atomic_json, directory, history_at, save_feedback
 from .images import thumbnail
 from .ui_model import import_references, references, remove_reference, gallery_image, diagnostic_summary, image_prompt, caption_meta
@@ -733,30 +733,55 @@ class App:
         self.show_page("gallery")
 
     def photos_page(self):
-        """The people for the wallpapers: five visible places, and one permission for all of them."""
+        """The person for the wallpapers: one button to add photos, one permission for all of them."""
         if "photos" not in self.pages:
             panel = ttk.Frame(self.content)
             self.pages["photos"] = panel
-            ttk.Label(panel, text="Your photos", style="Title.TLabel").pack(anchor="w")
+            heading = ttk.Frame(panel)
+            heading.pack(fill="x")
+            ttk.Label(heading, text="Your photos", style="Title.TLabel").pack(side="left")
+            ttk.Button(heading, text="Open photos folder", command=self.open_references).pack(side="right")
             intro = ttk.Label(panel, style="Muted.TLabel", text="ParallelLife turns the person in these photos into the hero of your "
-                              "wallpapers. Add one to five clear photos where the face is easy to see.")
-            intro.pack(fill="x", pady=(4, 14))
-            intro.bind("<Configure>", lambda e: intro.configure(wraplength=max(1, e.width)))
-            tiles = ttk.Frame(panel)
-            tiles.pack(anchor="w")
-            state = ttk.Label(panel, style="Section.TLabel")
-            state.pack(anchor="w", pady=(18, 2))
-            detail = ttk.Label(panel, style="Muted.TLabel")
-            detail.pack(fill="x")
-            detail.bind("<Configure>", lambda e: detail.configure(wraplength=max(1, e.width)))
+                              "wallpapers. Choose several at once: clear photos where the face is easy to see.")
+            intro.pack(fill="x", pady=(4, 12))
             row = ttk.Frame(panel)
-            row.pack(fill="x", pady=(12, 0))
+            row.pack(fill="x")
+            add = ttk.Button(row, text="Add photos…", command=self.add_photos)
+            add.pack(side="left", padx=(0, 8))
             allow = ttk.Button(row, command=self.change_consent)
             create = ttk.Button(row, text="Create wallpaper", style="Primary.TButton", command=self.create_first)
-            ttk.Button(row, text="Open photos folder", command=self.open_references).pack(side="right")
-            panel.empty = tk.PhotoImage(master=panel, width=136, height=170)
-            panel.shown = None
-            panel.parts = tiles, state, detail, allow, create
+            state = ttk.Label(panel, style="Section.TLabel")
+            state.pack(anchor="w", pady=(14, 2))
+            detail = ttk.Label(panel, style="Muted.TLabel")
+            detail.pack(fill="x", pady=(0, 12))
+            for label in (intro, detail):
+                label.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(1, e.width)))
+            area = ttk.Frame(panel)
+            area.pack(fill="both", expand=True)
+            canvas = tk.Canvas(area, bg=self.palette["bg"], highlightthickness=0, width=1, height=1)
+            scroll = ttk.Scrollbar(area, orient="vertical", command=canvas.yview)
+            canvas.configure(yscrollcommand=scroll.set)
+            canvas.pack(side="left", fill="both", expand=True)
+            def layout(_=None):
+                columns = max(1, canvas.winfo_width() // 142)
+                for i, tag in enumerate(panel.tiles):
+                    x, y, *_ = canvas.coords(tag)
+                    canvas.move(tag, i % columns * 140 + 1 - x, i // columns * 172 + 1 - y)
+                height = (len(panel.tiles) + columns - 1) // columns * 172
+                canvas.configure(scrollregion=(0, 0, columns * 140, height))
+                if height > canvas.winfo_height() > 1:
+                    if not scroll.winfo_manager():
+                        scroll.pack(side="right", fill="y", before=canvas)
+                else:
+                    scroll.pack_forget()
+                    canvas.yview_moveto(0)
+            canvas.bind("<Configure>", layout)
+            def wheel(event):
+                if scroll.winfo_manager():
+                    canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+            canvas.bind("<MouseWheel>", wheel)
+            panel.shown, panel.tiles, panel.layout = None, [], layout
+            panel.parts = canvas, state, detail, add, allow, create
         self.sync_photos()
         self.show_page("photos")
 
@@ -764,48 +789,51 @@ class App:
         panel = self.pages.get("photos")
         if panel is None:
             return
-        tiles, state, detail, allow, create = panel.parts
+        canvas, state, detail, add, allow, create = panel.parts
         try:
             paths = references(self.root)
-            allowed = 1 <= len(paths) <= 5 and consent_matches(self.settings, paths)
+            allowed = 1 <= len(paths) <= MAX_PHOTOS and consent_matches(self.settings, paths)
         except (OSError, ValueError):
             paths, allowed = [], False
         if panel.shown != paths:
             panel.shown = paths
-            for child in tiles.winfo_children():
-                child.destroy()
-            for column in range(max(5, len(paths))):
-                path = paths[column] if column < len(paths) else None
-                cell = ttk.Frame(tiles)
-                cell.grid(row=column // 5, column=column % 5, sticky="n", padx=(0, 10), pady=(0, 6))
-                tile = tk.Button(cell, image=panel.empty, compound="center", relief="flat", borderwidth=0, bg="#ffffff",
-                                 activebackground=self.palette["soft"], fg=self.palette["accent"],
-                                 highlightthickness=1, highlightbackground=self.palette["line"])
-                tile.pack()
-                if path is None:
-                    tile.configure(text="+\nAdd photo", command=self.add_photos, cursor="hand2")
-                    continue
-                tile.bind("<Double-Button-1>", lambda _, path=path: open_folder(path))
-                self.load_thumbnail(path, (136, 170), lambda photo, tile=tile: tile.configure(image=photo), (0.5, 0.35))
-                ttk.Button(cell, text="Remove", command=lambda path=path: self.remove_photo(path)).pack(fill="x", pady=(6, 0))
+            # Everything is drawn on one canvas: a frame, the picture and its remove mark share a tag.
+            canvas.delete("all")
+            panel.tiles = [f"photo{i}" for i in range(len(paths))]
+            for tag, path in zip(panel.tiles, paths):
+                canvas.create_rectangle(1, 1, 129, 161, fill="#ffffff", outline=self.palette["line"], tags=tag)
+                picture = canvas.create_image(1, 1, anchor="nw", tags=(tag, "picture"))
+                mark = (tag, tag + "x")
+                canvas.create_rectangle(100, 6, 124, 30, fill="#ffffff", outline=self.palette["line"], tags=mark)
+                canvas.create_text(112, 17, text="×", font=("TkDefaultFont", 13), fill=self.palette["ink"], tags=mark)
+                canvas.tag_bind(tag, "<Double-Button-1>", lambda _, path=path: open_folder(path))
+                canvas.tag_bind(tag + "x", "<Button-1>", lambda _, path=path: self.window.after_idle(self.remove_photo, path))
+                canvas.tag_bind(tag + "x", "<Enter>", lambda _: canvas.configure(cursor="hand2"))
+                canvas.tag_bind(tag + "x", "<Leave>", lambda _: canvas.configure(cursor=""))
+                self.load_thumbnail(path, (128, 160), lambda photo, picture=picture: canvas.itemconfigure(picture, image=photo),
+                                    (0.5, 0.35))
+            panel.layout()
         for button in (allow, create):
             button.pack_forget()
+        add.configure(style="TButton" if paths else "Primary.TButton")
         if not paths:
-            state.configure(text="Add your first photo")
+            state.configure(text="No photos yet")
             detail.configure(text="Photos stay on this computer until you allow Codex to use them.")
             return
-        if len(paths) > 5:
-            state.configure(text="Too many photos")
-            detail.configure(text=f"Codex accepts up to five photos, and there are {len(paths)}. Remove the extra ones.")
+        count = "1 photo" if len(paths) == 1 else f"{len(paths)} photos"
+        if len(paths) > MAX_PHOTOS:
+            state.configure(text=f"{count}: too many")
+            detail.configure(text=f"ParallelLife can use up to {MAX_PHOTOS}. Remove the extra ones.")
             return
         if allowed:
-            state.configure(text="✓ Ready to use")
-            detail.configure(text="Codex may use these photos to create your wallpapers. Adding a photo asks for permission again.")
+            state.configure(text=f"✓ {count}, ready to use")
+            detail.configure(text=(f"Each new wallpaper uses {PHOTOS_PER_IMAGE} of them, picked at random. "
+                                   if len(paths) > PHOTOS_PER_IMAGE else "") + "Adding photos asks for permission again.")
             create.pack(side="left", padx=(0, 8))
             allow.configure(text="Stop using photos", style="TButton")
         else:
-            state.configure(text="One step left: allow these photos")
-            detail.configure(text="To draw you, the Codex on this computer sends these photos to its online image service. "
+            state.configure(text=f"{count}. One step left: allow them")
+            detail.configure(text="To draw you, the Codex on this computer sends your photos to its online image service. "
                                   "Nothing is sent without your permission.")
             allow.configure(text="Allow these photos", style="Primary.TButton")
         allow.pack(side="left")
@@ -815,11 +843,15 @@ class App:
                                                filetypes=[("Photos", "*.jpg *.jpeg *.png")])
         if not selected:
             return
+        self.window.configure(cursor="watch")
+        self.window.update_idletasks()
         try:
             if import_references(self.root, [Path(path) for path in selected]):
                 self.save_settings({**self.settings, "referenceConsent": False, "consentFingerprint": ""})
         except (OSError, ValueError) as exc:
             self.alert(str(exc) if isinstance(exc, ValueError) else "Could not add the selected photos.")
+        finally:
+            self.window.configure(cursor="")
         self.sync_photos()
 
     def remove_photo(self, path):

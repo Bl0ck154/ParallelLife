@@ -28,51 +28,62 @@ def double_click(widget):
 double_click.time = 100000
 
 
-def check_photos(window, app, photo):
-    """Add, allow, use and remove a photo entirely on the Photos page."""
-    tiles, state, _, allow, create = app.pages["photos"].parts
-    def shown():
-        return [w for cell in tiles.winfo_children() for w in cell.winfo_children() if isinstance(w, tk.Button)]
-    assert len(shown()) == 5 and all("Add photo" in tile.cget("text") for tile in shown())
+def check_photos(window, app, folder):
+    """Add several photos at once, allow, use and remove them entirely on the Photos page."""
+    page = app.pages["photos"]
+    canvas, state, detail, add, allow, create = page.parts
+    assert not page.tiles and state.cget("text") == "No photos yet"
     assert not allow.winfo_manager() and not create.winfo_manager()
-    Image.new("RGB", (400, 600), "green").save(photo)
+    folder.mkdir()
     try:
-        with patch("parallellife.ui.filedialog.askopenfilenames", return_value=(str(photo),)):
-            shown()[0].invoke()
-        assert allow.cget("text") == "Allow these photos" and not create.winfo_manager()
+        photos = []
+        for i in range(7):
+            photos.append(folder / f"{i}.png")
+            Image.new("RGB", (400, 600), (i * 30, 90, 90)).save(photos[-1])
+        with patch("parallellife.ui.filedialog.askopenfilenames", return_value=tuple(map(str, photos))):
+            add.invoke()
+        assert len(page.tiles) == 7 and allow.cget("text") == "Allow these photos" and not create.winfo_manager()
         deadline = time.monotonic() + 4
-        while shown()[0].cget("image") == str(app.pages["photos"].empty) and time.monotonic() < deadline:
+        while app.thumbnail_waiting and time.monotonic() < deadline:
             window.update()
             time.sleep(.02)
-        assert shown()[0].cget("image") != str(app.pages["photos"].empty), "photo thumbnail did not appear"
+        assert len(canvas.find_withtag("picture")) == 7 and all(canvas.itemcget(item, "image") for item in canvas.find_withtag("picture")), "photo thumbnails did not appear"
         allow.invoke()
         assert app.settings["referenceConsent"] and create.winfo_manager()
+        assert "7 photos" in state.cget("text") and "uses 5" in detail.cget("text")
         with patch.object(app, "start_worker") as worker:
             create.invoke()
             worker.assert_called_once()
         assert app.current_page == "home"
         app.navigate("photos")
         # A file dropped into the folder shows up by itself and needs permission again.
-        Image.new("RGB", (300, 300), "red").save(app.root / "references" / "second.png")
+        Image.new("RGB", (300, 300), "red").save(app.root / "references" / "dropped.png")
         app.refresh()
-        assert allow.cget("text") == "Allow these photos" and not create.winfo_manager()
-        remove = [w for cell in tiles.winfo_children() for w in cell.winfo_children() if isinstance(w, tk.ttk.Button)]
-        assert len(remove) == 2
-        with patch("parallellife.ui.messagebox.askyesno", return_value=False):
-            remove[0].invoke()
-        assert len(list((app.root / "references").iterdir())) == 2
-        for _ in range(2):
-            remove = [w for cell in tiles.winfo_children() for w in cell.winfo_children() if isinstance(w, tk.ttk.Button)]
-            with patch("parallellife.ui.messagebox.askyesno", return_value=True):
-                remove[0].invoke()
-        assert not list((app.root / "references").iterdir()) and photo.exists()
-        assert state.cget("text") == "Add your first photo"
+        assert len(page.tiles) == 8 and not create.winfo_manager()
+        with patch("parallellife.ui.open_folder") as viewer:
+            double_click(canvas)
+            viewer.assert_called_once_with(page.shown[0])
+        def click_remove():
+            double_click.time += 5000
+            for event in ("<ButtonPress-1>", "<ButtonRelease-1>"):
+                canvas.event_generate(event, x=112, y=17, time=double_click.time)
+            window.update()
+        with patch("parallellife.ui.messagebox.askyesno", return_value=False) as question:
+            click_remove()
+            question.assert_called_once()
+        assert len(page.tiles) == 8
+        with patch("parallellife.ui.messagebox.askyesno", return_value=True):
+            for left in range(7, -1, -1):
+                click_remove()
+                assert len(page.tiles) == left
+        assert not list((app.root / "references").iterdir()) and all(photo.exists() for photo in photos)
+        assert state.cget("text") == "No photos yet"
         # Generating without permission leads here instead of only complaining.
         app.navigate("home")
         app.start_generation()
         assert app.current_page == "photos" and app.process is None
     finally:
-        photo.unlink(missing_ok=True)
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def main():
@@ -111,7 +122,7 @@ def main():
                 assert fresh_app.current_page == "photos"
                 assert str(fresh_app.generate_button.cget("state")) == "normal"
                 assert not [p for p in fresh.rglob("*") if p.is_file()], "Opening the app wrote local data"
-                check_photos(fresh_window, fresh_app, root.parent / (root.name + "-photo.png"))
+                check_photos(fresh_window, fresh_app, root.parent / (root.name + "-photos"))
             finally:
                 fresh_app.destroy()
             shutil.rmtree(fresh, ignore_errors=True)

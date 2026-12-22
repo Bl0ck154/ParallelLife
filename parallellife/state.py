@@ -44,10 +44,14 @@ def read_settings(root: Path) -> dict:
     return values
 
 
+MAX_PHOTOS = 50
+PHOTOS_PER_IMAGE = 5  # the image tool inside Codex refuses more (MAX_EDIT_IMAGES)
+
+
 def fingerprint(paths: list[Path]) -> str:
     """Match the original PowerShell uppercase SHA256-of-sorted-SHA256s format."""
-    if not 1 <= len(paths) <= 5:
-        raise ValueError("Expected one to five reference files.")
+    if not 1 <= len(paths) <= MAX_PHOTOS:
+        raise ValueError(f"Expected 1 to {MAX_PHOTOS} reference files.")
     hashes = []
     for path in paths:
         plain(path)
