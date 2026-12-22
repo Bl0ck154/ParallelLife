@@ -17,6 +17,21 @@ def hidden_process_options() -> dict:
     return {"startupinfo": startup, "creationflags": subprocess.CREATE_NO_WINDOW}
 
 
+def installing() -> bool:
+    """The Windows installer is replacing the application files right now."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.OpenMutexW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.OpenMutexW(0x00100000, False, "Local\\ParallelLife-Installing")
+    if handle:
+        kernel.CloseHandle(handle)
+    return bool(handle)
+
+
 def windowless_python(executable: Path) -> Path:
     """Use the same interpreter installation's GUI binary for Windows tasks."""
     if os.name != "nt":

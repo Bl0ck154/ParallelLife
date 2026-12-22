@@ -54,6 +54,24 @@ Assert (Wait-Until 30 { @(Get-Window).Count -ge 1 }) 'application reopens after 
 Assert (-not (Test-Path "$app\parallellife\leftover.py")) 'removed modules do not linger'
 Assert (@(Get-Task).Count -eq 1) 'daily task survives the update'
 
+# The same handover from Task Scheduler, where the task ends as soon as the installer has started.
+Get-Window | ForEach-Object { Stop-Process -Id $_.Id -Force }
+Assert (Wait-Until 20 { @(Get-Window).Count -eq 0 }) 'reopened window is closed'
+Set-Content -LiteralPath "$app\VERSION" -Value '0.0.1'
+New-Item -ItemType Directory -Force "$app\.update" | Out-Null
+Copy-Item -LiteralPath $Setup "$app\.update\ParallelLife-Setup.exe" -Force
+$script = Join-Path $env:TEMP 'handover.py'
+Set-Content -LiteralPath $script -Encoding ascii -Value "from pathlib import Path`nfrom parallellife import release`nrelease.start(Path(r'$app'), reopen=False)"
+$action = New-ScheduledTaskAction -Execute "$app\python\pythonw.exe" -Argument "`"$script`"" -WorkingDirectory $app
+Register-ScheduledTask -TaskName ParallelLifeCheck -Action $action | Out-Null
+Start-ScheduledTask -TaskName ParallelLifeCheck
+Assert (Wait-Until 60 { (Test-Path "$app\VERSION") -and [IO.File]::ReadAllText("$app\VERSION").Trim() -eq $version }) 'update started by Task Scheduler installs'
+Unregister-ScheduledTask -TaskName ParallelLifeCheck -Confirm:$false
+Assert (Wait-Until 30 { -not (Get-Process ParallelLife-Setup* -ErrorAction SilentlyContinue) }) 'background update finishes'
+Assert (@(Get-Window).Count -eq 0) 'background update opens no window'
+Start-Process -FilePath "$app\python\pythonw.exe" -ArgumentList "`"$app\StartPython.pyw`"" -WorkingDirectory $app
+Assert (Wait-Until 20 { @(Get-Window).Count -ge 1 }) 'application starts from its shortcut target'
+
 Assert ((Invoke-Checked $Setup '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART') -ne 0) 'setup refuses to replace an open application'
 $uninstaller = "$app\unins000.exe"
 Assert ((Invoke-Checked $uninstaller '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART') -ne 0) 'uninstall refuses while the application is open'

@@ -6,6 +6,11 @@ import os
 try:
     if sys.version_info < (3, 11):
         raise ImportError("Python 3.11 or newer required.")
+    if os.name == "nt":
+        # Before importing the package: the installer may be replacing it at this moment.
+        import ctypes
+        if ctypes.windll.kernel32.OpenMutexW(0x00100000, False, "Local\\ParallelLife-Installing"):
+            raise SystemExit(0)
     if os.name == "nt" and Path(sys.executable).name.lower() == "python.exe":
         import subprocess
         from parallellife.processes import hidden_process_options, windowless_python

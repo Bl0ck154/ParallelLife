@@ -42,6 +42,8 @@ en.InUse=ParallelLife is open or is creating a wallpaper. Close it, wait for the
 uk.InUse=ParallelLife відкрито або створює шпалери. Закрийте програму, дочекайтеся завершення і спробуйте ще раз.
 en.SourceCopy=ParallelLife is already installed here from its source code and updates itself. Nothing was changed.
 uk.SourceCopy=Тут уже встановлено ParallelLife з вихідного коду, і він оновлюється сам. Нічого не змінено.
+en.PersonalData=This folder holds ParallelLife photos and settings. Choose another folder. Nothing was changed.
+uk.PersonalData=У цій папці лежать фото й налаштування ParallelLife. Виберіть іншу. Нічого не змінено.
 en.UninstallBusy=ParallelLife could not be removed yet. Close it, wait for the wallpaper to finish and try again.
 uk.UninstallBusy=Поки не вдалося видалити ParallelLife. Закрийте програму, дочекайтеся завершення створення шпалер і спробуйте ще раз.
 
@@ -74,6 +76,14 @@ Type: files; Name: "{app}\.parallellife-ui.lock"
 Type: dirifempty; Name: "{app}"
 
 [Code]
+var
+  Installing: THandle;
+
+function CreateMutexW(Attributes: Cardinal; Owner: Cardinal; Name: String): THandle;
+  external 'CreateMutexW@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): Cardinal;
+  external 'CloseHandle@kernel32.dll stdcall';
+
 function IsUpdate: Boolean;
 begin
   Result := ExpandConstant('{param:UPDATE|0}') = '1';
@@ -105,6 +115,17 @@ begin
     Result := CustomMessage('SourceCopy');
     Exit;
   end;
+  { Never clean a folder that holds personal data, whatever /DIR says. }
+  if FileExists(ExpandConstant('{app}\parallellife\settings.json')) or
+     FileExists(ExpandConstant('{app}\parallellife\history.json')) or
+     DirExists(ExpandConstant('{app}\parallellife\references')) then
+  begin
+    Result := CustomMessage('PersonalData');
+    Exit;
+  end;
+  { From here on a newly started ParallelLife exits at once instead of meeting half-replaced files. }
+  if Installing = 0 then
+    Installing := CreateMutexW(0, 0, 'Local\ParallelLife-Installing');
   Attempts := 0;
   while Running(ExpandConstant('{app}\python\pythonw.exe')) or Running(ExpandConstant('{app}\python\python.exe')) do
   begin
@@ -124,19 +145,25 @@ procedure DeinitializeSetup;
 var
   Code: Integer;
 begin
+  if Installing <> 0 then
+    CloseHandle(Installing);
   if ExpandConstant('{param:REOPEN|0}') = '1' then
     Exec(ExpandConstant('{param:DIR}\python\pythonw.exe'), '"' + ExpandConstant('{param:DIR}\StartPython.pyw') + '"',
       ExpandConstant('{param:DIR}'), SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
-{ Reuse the application's own check: it refuses while busy and removes only this copy's task. }
-function InitializeUninstall: Boolean;
+{ After the user confirms: the application's own script refuses while it is busy and removes only this copy's task. }
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Code: Integer;
 begin
-  Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+  if CurUninstallStep <> usAppMutexCheck then
+    Exit;
+  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
     '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' + ExpandConstant('{app}\Uninstall.ps1') + '"',
-    ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
-  if not Result then
+    ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+  begin
     SuppressibleMsgBox(CustomMessage('UninstallBusy'), mbError, MB_OK, IDOK);
+    Abort;
+  end;
 end;

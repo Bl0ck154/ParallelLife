@@ -6,9 +6,12 @@ import tempfile
 
 from .runtime import RuntimeError, select_runtime
 from .paths import data_root
+from .processes import installing
 
 
 def main() -> int:
+    if installing():
+        return 0
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command")
     check = commands.add_parser("check-codex", help="Check existing Codex sign-in without generation")

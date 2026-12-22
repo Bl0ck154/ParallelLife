@@ -109,5 +109,25 @@ class ProcessTest(unittest.TestCase):
                              ["worker", "--mode", "scheduled", "--data-root", data])
 
 
+@unittest.skipUnless(os.name == "nt", "Windows installer mutex")
+class InstallingTest(unittest.TestCase):
+    def test_nothing_starts_while_the_installer_replaces_files(self):
+        import ctypes
+        from ctypes import wintypes
+        from parallellife import __main__
+        from parallellife.processes import installing
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.CreateMutexW.restype = wintypes.HANDLE
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        self.assertFalse(installing())
+        handle = kernel.CreateMutexW(None, False, "Local\\ParallelLife-Installing")
+        try:
+            self.assertTrue(installing())
+            self.assertEqual(__main__.main(), 0)
+        finally:
+            kernel.CloseHandle(handle)
+        self.assertFalse(installing())
+
+
 if __name__ == "__main__":
     unittest.main()
