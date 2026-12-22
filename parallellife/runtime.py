@@ -219,7 +219,7 @@ def select_runtime(*, cwd: Path, explicit: str = "", environ: Mapping[str, str] 
     home = Path.home() if home is None else home
     system = platform.system() if system is None else system
     root = codex_home(env, home, system)
-    last = RuntimeError("not_found", "Install the official Codex CLI or select its executable.")
+    last = RuntimeError("not_found", "Codex is not installed on this computer. Install Codex to generate wallpapers.")
     for executable in candidates(explicit, environ=env, home=home, system=system):
         entry = {"executable": str(executable), "version": None, "checks": []}
         if report is not None:
@@ -249,7 +249,7 @@ def select_runtime(*, cwd: Path, explicit: str = "", environ: Mapping[str, str] 
                 if status.output != "Not logged in":
                     raise RuntimeError("probe_failed", "Codex could not verify its existing login.")
             entry["result"] = "login_missing"
-            last = RuntimeError("login_missing", "No existing ChatGPT login found in this Codex runtime.")
+            last = RuntimeError("login_missing", "Codex on this computer is installed but does not work yet. Open Codex itself and make sure it answers.")
         except RuntimeError as exc:
             entry["result"] = exc.code
             if exc.code == "other_login":

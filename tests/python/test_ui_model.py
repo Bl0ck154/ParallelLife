@@ -66,8 +66,8 @@ class UiModelTest(unittest.TestCase):
 
     def test_diagnostic_summary_reports_image_delivery(self):
         self.assertEqual(diagnostic_summary({"ok": True,"imageSize":[160,90]}, True), "Synthetic image received: 160 × 90.")
-        self.assertIn("Signed in with ChatGPT", diagnostic_summary({"ok":True,"selected":{"version":"0.163.0","store":"auto"}}))
-        self.assertIn("missing", diagnostic_summary({"ok":False,"authOk":True}))
+        self.assertIn("Ready", diagnostic_summary({"ok":True,"selected":{"version":"0.163.0","store":"auto"}}))
+        self.assertIn("Update Codex", diagnostic_summary({"ok":False,"authOk":True}))
 
     def test_import_reference_photos_preserves_existing_and_deduplicates(self):
         source = self.root / "source"
