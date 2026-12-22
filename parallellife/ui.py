@@ -280,7 +280,7 @@ class App:
             self.feedback_buttons[rating] = button
         self.navigate("home")
         self.refresh()
-        if not self.records and not (self.root / "settings.json").exists():
+        if not self.records and not (self.root / "references").exists():
             self.navigate("photos")
         self.poll_after = self.window.after(750, self.poll)
         window.protocol("WM_DELETE_WINDOW", self.close)

@@ -63,6 +63,7 @@ Name: "{autoprograms}\ParallelLife"; Filename: "{app}\python\pythonw.exe"; Param
 Name: "{autodesktop}\ParallelLife"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\StartPython.pyw"""; WorkingDir: "{app}"; IconFilename: "{app}\assets\ParallelLife.ico"; AppUserModelID: "Bl0ck154.ParallelLife"; Tasks: desktopicon; Check: not IsUpdate
 
 [Run]
+Filename: "{app}\python\python.exe"; Parameters: "-m parallellife setup --glamour on"; WorkingDir: "{app}"; Flags: runhidden; Check: Glamour
 Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\StartPython.pyw"""; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,ParallelLife}"; Flags: postinstall nowait skipifsilent
 
 [UninstallDelete]
@@ -87,6 +88,11 @@ function CloseHandle(Handle: THandle): Cardinal;
 function IsUpdate: Boolean;
 begin
   Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;
+
+function Glamour: Boolean;
+begin
+  Result := ExpandConstant('{param:GLAMOUR|0}') = '1';
 end;
 
 { Windows refuses write access to an executable while it is running. }

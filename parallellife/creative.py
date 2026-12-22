@@ -54,7 +54,7 @@ NUDGES = {
 }
 
 
-# Last word in the prompt when the owner switched glamour off in Settings.
+# Last word in the prompt unless the owner switched glamour on (setup --glamour on, or /GLAMOUR=1 for the installer).
 WITHOUT_GLAMOUR = ("HOUSEHOLD SETTING, overrides everything above: glamour, romance, flirtation and attraction are off. "
                    "Nobody in the image is alluring, seductive, kissing or in a romantic pairing, and everyone wears "
                    "ordinary, modest clothing that suits the scene. No swimwear, lingerie, boudoir or nudity, also not in "

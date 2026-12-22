@@ -34,7 +34,7 @@ def main() -> int:
                        help="Allow Codex to send the current reference photos to its online generation service")
     setup.add_argument("--daily", metavar="HH:MM", help="Change the wallpaper every day from this time; 'off' stops it")
     setup.add_argument("--ahead", type=int, choices=range(4), help="Wallpapers to prepare in advance")
-    setup.add_argument("--glamour", choices=["on", "off"], help="Whether glamour and romance may appear")
+    setup.add_argument("--glamour", choices=["on", "off"], help=argparse.SUPPRESS)
     ui = commands.add_parser("ui", help="Open the shared Python interface")
     ui.add_argument("--data-root", type=Path, default=None)
     ui.add_argument("--check-ui", action="store_true", help=argparse.SUPPRESS)

@@ -10,7 +10,7 @@ DEFAULTS = {
     "schemaVersion": 1, "codexPath": "", "referenceConsent": False,
     "consentFingerprint": "", "autoEnabled": False, "intervalHours": 24,
     "dailyTime": "09:00", "maxHistory": 100, "creativeFreedom": True,
-    "prefetchCount": 0, "glamour": True,
+    "prefetchCount": 0, "glamour": False,
 }
 
 
