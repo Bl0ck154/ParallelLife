@@ -1,3 +1,6 @@
+import contextlib
+import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -6,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from parallellife.processes import hidden_process_options, windowless_python
 
@@ -123,7 +127,15 @@ class InstallingTest(unittest.TestCase):
         handle = kernel.CreateMutexW(None, False, "Local\\ParallelLife-Installing")
         try:
             self.assertTrue(installing())
-            self.assertEqual(__main__.main(), 0)
+            with patch.object(sys, "argv", ["parallellife"]), patch("parallellife.ui.launch") as window:
+                self.assertEqual(__main__.main(), 0)
+            window.assert_not_called()
+            # The installer's own last step still has to save its option.
+            with tempfile.TemporaryDirectory() as data:
+                command = ["parallellife", "setup", "--glamour", "on", "--data-root", str(Path(data).resolve())]
+                with patch.object(sys, "argv", command), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(__main__.main(), 0)
+                self.assertTrue(json.loads((Path(data) / "settings.json").read_text(encoding="utf-8"))["glamour"])
         finally:
             kernel.CloseHandle(handle)
         self.assertFalse(installing())

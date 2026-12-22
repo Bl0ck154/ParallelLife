@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -7,7 +8,7 @@ from PIL import Image
 
 from parallellife.schedule import ScheduleError
 from parallellife.setup import apply
-from parallellife.state import read_settings
+from parallellife.state import SIGN_IN, read_settings
 
 
 class SetupTest(unittest.TestCase):
@@ -31,6 +32,22 @@ class SetupTest(unittest.TestCase):
         self.assertTrue(self.schedule.call_args.args[1])
         self.assertEqual(self.apply(daily="off")["daily"], "off")
         self.assertFalse(self.schedule.call_args.args[1])
+
+    def test_daily_change_at_sign_in(self):
+        self.assertEqual(self.apply(daily="sign-in")["daily"], SIGN_IN)
+        self.assertTrue(self.schedule.call_args.args[1])
+        self.assertEqual(read_settings(self.root)["dailyTime"], SIGN_IN)
+
+    def test_glamour_is_off_until_switched_on_and_then_stays(self):
+        self.assertFalse(read_settings(self.root)["glamour"])
+        self.assertEqual(self.apply()["glamour"], "off")
+        self.assertEqual(self.apply(glamour="on")["glamour"], "on")
+        self.assertEqual(self.apply(ahead=2)["glamour"], "on")
+        # Settings saved before this option existed follow the new default.
+        saved = json.loads((self.root / "settings.json").read_text(encoding="utf-8"))
+        del saved["glamour"]
+        (self.root / "settings.json").write_text(json.dumps(saved), encoding="utf-8")
+        self.assertFalse(read_settings(self.root)["glamour"])
 
     def test_photos_are_never_allowed_implicitly(self):
         self.assertFalse(self.apply(photos=[self.photo])["photosAllowed"])

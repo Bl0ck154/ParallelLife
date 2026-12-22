@@ -22,10 +22,10 @@ The installer is not code-signed, so Windows SmartScreen may warn about an unkno
 **Quiet setup, for example over SSH:** install with `ParallelLife-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART` (add `/MERGETASKS=!desktopicon` for no desktop icon), as the Windows user who will see the wallpapers. Then, from the installation folder:
 
 ```powershell
-.\python\python.exe -m parallellife setup --photo C:\photos\me.jpg --allow-photos --daily 09:00 --glamour off
+.\python\python.exe -m parallellife setup --photo C:\photos\me.jpg --allow-photos --daily sign-in --ahead 1
 ```
 
-It opens no window and prints the resulting settings. `--allow-photos` is the same permission as on the Photos page: Codex sends the reference photos to its online generation service. Without photos and permission nothing is generated.
+It opens no window and prints the resulting settings. `--allow-photos` is the same permission as on the Photos page: Codex sends the reference photos to its online generation service. Without photos and permission nothing is generated. `--daily` also takes a time, such as `08:00`, or `off`.
 
 For manual setup on any platform, install Python 3.11 or newer with Tkinter. On Linux, your distribution may package Tkinter separately (for example, python3-tk on Ubuntu). Codex (0.163.0 or newer) must be installed on the computer.
 
@@ -42,9 +42,9 @@ The UI reads the existing gallery and provides a proportional wallpaper preview.
 
 **Photos** is where you add photos of yourself (choose several at once, up to 50), allow Codex to use them, and remove them. The image tool inside Codex accepts five photos per picture, so with more than five each new wallpaper uses a random five. Files placed directly in the photos folder appear there too.
 
-Glamour and romance may occasionally appear, always tasteful and non-explicit. `python -m parallellife setup --glamour off` makes new images avoid them altogether.
+**Automatic changes** are in Settings. With **When I sign in**, the day starts at 04:00: on a computer that stays on, the wallpaper changes then, otherwise at the first sign-in or unlock (on Windows) after that. **Prepare in advance** keeps the next wallpaper ready, so the change is immediate instead of taking a few minutes.
 
-**Feedback:** thumbs up and thumbs down are mutually exclusive preference signals for future image generation; click the active thumb again to clear it. The star independently pins a wallpaper against automatic history cleanup. Clicking it again removes that protection without deleting the image immediately. Ratings are saved locally without starting a generation or changing the wallpaper. Already prepared wallpapers are reused; feedback applies to new generation, not previously generated images.
+**Feedback:** thumbs up and thumbs down are mutually exclusive preference signals for future image generation; click the active thumb again to clear it. Each rating also shifts the chance of the creative directions used in that picture: a dislike takes about a fifth off, further dislikes lower it more, and likes raise it again. No direction ever disappears, so it can still surprise you later. The star independently pins a wallpaper against automatic history cleanup. Clicking it again removes that protection without deleting the image immediately. Ratings are saved locally without starting a generation or changing the wallpaper. Already prepared wallpapers are reused; feedback applies to new generation, not previously generated images.
 
 ## Check Codex
 

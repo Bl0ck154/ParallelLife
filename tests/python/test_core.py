@@ -1,6 +1,7 @@
 import os
 import hashlib
 import json
+import random
 import tempfile
 import unittest
 from datetime import date, datetime, timezone, timedelta
@@ -213,6 +214,35 @@ class CoreTest(unittest.TestCase):
                 self.assertIn("actual image-tool prompt", selected["text"])
         self.assertNotIn("SELECTED CREATIVE EMPHASIS", summer["text"])
 
+
+    def test_ratings_shift_chances_without_excluding_a_style(self):
+        from parallellife.creative import preferences
+        def rated(rating, **selected):
+            return {"rating": rating, "creativeRotation": {"selected": selected}}
+        bad = rated("dislike", creative="novelty", detail="free")
+        self.assertEqual(preferences([bad]), {"creative.novelty": 0.8})
+        self.assertAlmostEqual(preferences([bad] * 2)["creative.novelty"], 0.64)
+        self.assertEqual(preferences([bad] * 500)["creative.novelty"], 0.25)
+        good = rated("like", creative="novelty")
+        self.assertEqual(preferences([bad, good]), {})
+        self.assertEqual(preferences([good] * 500)["creative.novelty"], 2.5)
+        # Unrated, old and damaged records carry no preference.
+        self.assertEqual(preferences([rated(None, creative="novelty"), rated("like", creative="retired", other="x"),
+                                      rated("like", creative=["novelty"]), {"rating": "like"},
+                                      {"rating": "like", "creativeRotation": []}]), {})
+        # Even the most disliked style keeps returning, only less often.
+        def share(liking):
+            source, prior, count = random.Random(7), None, 0
+            for _ in range(3000):
+                result = direction("Director", date(2026, 6, 1), prior,
+                                   tuple(source.randrange(100) for _ in range(5)), liking=liking)
+                prior = result["rotation"]
+                count += result["creativeMode"] == "novelty"
+            return count / 3000
+        shares = [share(preferences([bad] * n)) for n in (500, 2, 1, 0)] + [share(preferences([good] * 2))]
+        self.assertEqual(shares, sorted(shares))
+        self.assertGreater(shares[0], 0.01)
+        self.assertLess(shares[0], shares[3] / 2)
 
     def test_glamour_can_be_switched_off(self):
         from parallellife.creative import WITHOUT_GLAMOUR

@@ -28,6 +28,9 @@ $nativeSid = Get-ParallelScheduleIdentity
 $nativePrincipal = New-ScheduledTaskPrincipal -UserId $nativeSid -LogonType Interactive -RunLevel Limited
 Assert-True ($null -ne $nativePrincipal) 'real interactive principal factory'
 
+$nativeUnlock = New-ParallelUnlockTrigger -UserId $nativeSid
+Assert-True ($nativeUnlock.StateChange -eq 8 -and $nativeUnlock.UserId -eq $nativeSid -and $nativeUnlock.Enabled) 'real unlock trigger'
+
 $root = Join-Path ([IO.Path]::GetTempPath()) ('ParallelLife C ' + [char]0x0416 + ' ' + [guid]::NewGuid().ToString())
 $null = New-Item -ItemType Directory -Path $root
 try {
@@ -112,8 +115,9 @@ try {
     Assert-True ($task.Action.Argument -ceq ('-m parallellife worker --mode scheduled --data-root "' + $data + '"')) 'spaces and Unicode preserved in command'
     Assert-True ($task.Action.Execute -eq $python) 'Python worker path'
     Assert-True ($task.Action.WorkingDirectory -eq $root) 'explicit working directory'
-    Assert-True ($task.Trigger.Count -eq 2 -and $task.Trigger[0].Once -and $task.Trigger[0].Repetition.TotalHours -eq 1 -and $task.Trigger[0].At.ToString('HH:mm') -eq '09:05') 'daily schedule at selected time, retried hourly'
+    Assert-True ($task.Trigger.Count -eq 3 -and $task.Trigger[0].Once -and $task.Trigger[0].Repetition.TotalHours -eq 1 -and $task.Trigger[0].At.ToString('HH:mm') -eq '09:05') 'daily schedule at selected time, retried hourly'
     Assert-True ($task.Trigger[1].Logon -and $task.Trigger[1].User -eq $script:Sid) 'current-user logon catch-up'
+    Assert-True ($task.Trigger[2].StateChange -eq 8 -and $task.Trigger[2].UserId -eq $script:Sid) 'current-user unlock catch-up'
     Assert-True ($task.Principal.UserId -eq $script:Sid -and $task.Principal.LogonType -eq 'Interactive' -and $task.Principal.RunLevel -eq 'Limited') 'interactive token without elevation'
     Assert-True ($task.Settings.StartWhenAvailable -and $task.Settings.MultipleInstances -eq 'IgnoreNew' -and -not $task.Settings.WakeToRun -and $task.Settings.Battery) 'missed run, no duplicates, no wake, battery allowed'
 
@@ -153,12 +157,17 @@ try {
         State = 'Ready'; Actions = @($expectedAction)
         Triggers = @(
             [pscustomobject]@{ Repetition = [pscustomobject]@{ Interval = 'PT1H' }; Enabled = $true; StartBoundary = '2026-01-01T09:05:00'; CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskTimeTrigger' } },
-            [pscustomobject]@{ Repetition = $null; Enabled = $true; UserId = $script:Sid; CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskLogonTrigger' } }
+            [pscustomobject]@{ Repetition = $null; Enabled = $true; UserId = $script:Sid; CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskLogonTrigger' } },
+            [pscustomobject]@{ Repetition = $null; Enabled = $true; UserId = $script:Sid; StateChange = 8; CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskSessionStateChangeTrigger' } }
         )
         Settings = [pscustomobject]@{ StartWhenAvailable = $true; MultipleInstances = 'IgnoreNew'; WakeToRun = $false }
     }
     $script:FakeTasks = @($task)
     Assert-True ((Get-ParallelScheduleStatus @params).state -eq 'registered') 'actual matching task detected'
+    $triggers = $task.Triggers
+    $task.Triggers = $triggers[0..1]
+    Assert-True ((Get-ParallelScheduleStatus @params).state -eq 'stale') 'task from before the unlock trigger is repaired'
+    $task.Triggers = $triggers
     $task.State = 'Disabled'
     Assert-True ((Get-ParallelScheduleStatus @params).state -eq 'stale') 'disabled task detected'
     $task.State = 'Ready'

@@ -88,6 +88,26 @@ def check_photos(window, app, folder):
         shutil.rmtree(folder, ignore_errors=True)
 
 
+def check_sign_in(app):
+    """The friendly choice is stored as a time, and Settings shows it as the same choice again."""
+    def controls(widget):
+        for child in widget.winfo_children():
+            yield child
+            yield from controls(child)
+    def first_change():
+        return next(w for w in controls(app.pages["settings"])
+                    if w.winfo_class() == "TCombobox" and "When I sign in" in w.cget("values"))
+    saved, plans = [], []
+    with patch.object(app, "save_settings", side_effect=lambda values: (saved.append(values), app.settings.update(values))), \
+            patch("parallellife.ui.configure", side_effect=lambda plan, enabled: plans.append(plan)):
+        for choice, stored in (("When I sign in", "04:00"), ("09:00", "09:00")):
+            first_change().set(choice)
+            next(w for w in controls(app.pages["settings"]) if w.winfo_class() == "TButton" and w.cget("text") == "Save").invoke()
+            assert saved[-1]["dailyTime"] == plans[-1].daily_time == stored
+            app.settings_window()
+            assert first_change().get() == choice
+
+
 def main():
     checkout = Path(__file__).resolve().parents[2]
     with tempfile.TemporaryDirectory() as temporary:
@@ -208,6 +228,7 @@ def main():
                 app.show_install()
                 assert not app.install_button.winfo_manager()
                 assert "Codex: Ready" in app.auth_text.get()
+                check_sign_in(app)
                 app.gallery()
                 window.update_idletasks()
                 assert app.current_page == "gallery"

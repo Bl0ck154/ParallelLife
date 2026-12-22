@@ -10,7 +10,7 @@ DEFAULTS = {
     "schemaVersion": 1, "codexPath": "", "referenceConsent": False,
     "consentFingerprint": "", "autoEnabled": False, "intervalHours": 24,
     "dailyTime": "09:00", "maxHistory": 100, "creativeFreedom": True,
-    "prefetchCount": 0, "glamour": True,
+    "prefetchCount": 0, "glamour": False,
 }
 
 
@@ -43,6 +43,9 @@ def read_settings(root: Path) -> dict:
         raise ValueError("Invalid settings values.")
     return values
 
+
+# "When I sign in": the day starts before anyone gets up, so the first sign-in or unlock already shows a new picture.
+SIGN_IN = "04:00"
 
 MAX_PHOTOS = 50
 PHOTOS_PER_IMAGE = 5  # the image tool inside Codex refuses more (MAX_EDIT_IMAGES)

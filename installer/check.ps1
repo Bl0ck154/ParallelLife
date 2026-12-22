@@ -27,6 +27,9 @@ function Get-Window { @(Get-Process pythonw -ErrorAction SilentlyContinue | Wher
 function Get-Task { @(Get-ScheduledTask -TaskName ParallelLife -ErrorAction SilentlyContinue) }
 
 Assert ((Invoke-Checked $Setup '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART') -eq 0) 'silent installation'
+Assert (-not (Test-Path -LiteralPath "$data\settings.json")) 'ordinary installation leaves the defaults'
+Assert ((Invoke-Checked $Setup '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /GLAMOUR=1') -eq 0) 'repeated installation with an option'
+Assert ((Get-Content -Raw -LiteralPath "$data\settings.json" | ConvertFrom-Json).glamour -eq $true) 'the option is saved'
 Assert ([IO.File]::ReadAllText("$app\VERSION").Trim() -eq $version) "version $version is installed"
 Assert (Test-Path -LiteralPath $link) 'Start menu shortcut'
 
@@ -53,6 +56,7 @@ Assert (Wait-Until 60 { (Test-Path "$app\VERSION") -and [IO.File]::ReadAllText("
 Assert (Wait-Until 30 { @(Get-Window).Count -ge 1 }) 'application reopens after the update'
 Assert (-not (Test-Path "$app\parallellife\leftover.py")) 'removed modules do not linger'
 Assert (@(Get-Task).Count -eq 1) 'daily task survives the update'
+Assert ((Get-Content -Raw -LiteralPath "$data\settings.json" | ConvertFrom-Json).glamour -eq $true) 'settings survive the update'
 
 # The same handover from Task Scheduler, where the task ends as soon as the installer has started.
 Get-Window | ForEach-Object { Stop-Process -Id $_.Id -Force }

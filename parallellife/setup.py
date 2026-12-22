@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from .schedule import ScheduleError, configure, current_plan
-from .state import consent_matches, fingerprint, read_settings
+from .state import SIGN_IN, consent_matches, fingerprint, read_settings
 from .ui_model import import_references, references
 from .worker import atomic_json, directory
 
@@ -12,6 +12,8 @@ def apply(root: Path, checkout: Path, *, photos=(), allow=False, daily=None, ahe
     """The same data and rules as the Settings page: new photos always need permission again."""
     settings = read_settings(root)
     old = dict(settings)
+    if daily == "sign-in":
+        daily = SIGN_IN
     if daily not in (None, "off"):
         settings.update(autoEnabled=True, intervalHours=24, dailyTime=daily)
     elif daily == "off":

@@ -16,7 +16,7 @@ from PIL import Image, ImageFilter, ImageOps
 
 from .processes import Busy, file_lock, windows_worker_lock
 from .bridge import Cancelled, GenerationError, ProcessFailure, Result, check_cancel, job_file
-from .creative import direction
+from .creative import direction, preferences
 from .runtime import RuntimeError as CodexRuntimeError
 from .images import decode
 from .diversity import guidance, history_signatures, recent_context, signature
@@ -322,7 +322,8 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
         director = director_file.read_text(encoding="utf-8-sig")
         prior = context[0].get("creativeRotation") if context else None
         recent = recent_context(context)
-        creative = direction(director, datetime.now().date(), prior, glamour=settings["glamour"])
+        creative = direction(director, datetime.now().date(), prior, glamour=settings["glamour"],
+                             liking=preferences(context))
         recent_styles = [entry.get("style") or entry.get("plannedStyle")
                          for entry in recent[:4] if entry.get("style") or entry.get("plannedStyle")]
         visual = guidance(observations[:4], recent_styles=recent_styles)
