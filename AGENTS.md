@@ -21,7 +21,12 @@ Read PLAN.md, CONTRACT.md and the assigned issue before editing. Work from main 
 - VERSION is the single source of the displayed application version (MAJOR.MINOR.PATCH). Bump it for user-facing releases: patch for fixes, minor for new features, major for incompatible changes. Do not duplicate the version in the UI or change the settings schema solely to bump it. The release tag, when created, must match VERSION.
 
 
+## Windows installer
+- One application, two ways to get it: `ParallelLife-Setup.exe` for ordinary users and a Git checkout for development. Both run the same source; do not fork the code or freeze it into an executable.
+- `installer/build.py` stages the source with a trimmed copy of Python and Pillow; `installer/ParallelLife.iss` packs it. Keep it small: justify any new runtime dependency.
+- Publishing a release whose tag matches VERSION builds, checks (`installer/check.ps1`: install, update, uninstall) and attaches the installer. Installed copies update only from releases, so a user-facing fix needs a version and a release.
+
 ## CI budget and public repository
 - Ordinary Python PRs run only the standard Ubuntu job, with path filtering and cancellation of superseded runs. Run local offline tests before pushing; batch related changes rather than triggering CI per small edit.
 - Dispatch Python portable core (offline) with full=true before merging release/OS-specific changes; Windows/macOS evidence must be from the exact tested head. Screenshots are opt-in. Windows scheduler mocks run in the portable Python test suite; do not retain superseded application workflows.
-- Use only standard GitHub-hosted runners. Never run public PR code on the production server or a privileged self-hosted runner. Keep workflow permissions read-only, do not persist checkout credentials, and use pull_request (not pull_request_target) for untrusted code. Never publish personal data, tokens, private paths or raw diagnostic logs.
+- Use only standard GitHub-hosted runners. Never run public PR code on the production server or a privileged self-hosted runner. Keep workflow permissions read-only (the only exception is the release-only job that attaches the installer and runs no repository code), do not persist checkout credentials, and use pull_request (not pull_request_target) for untrusted code. Never publish personal data, tokens, private paths or raw diagnostic logs.

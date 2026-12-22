@@ -214,5 +214,15 @@ class CoreTest(unittest.TestCase):
         self.assertNotIn("SELECTED CREATIVE EMPHASIS", summer["text"])
 
 
+    def test_glamour_can_be_switched_off(self):
+        from parallellife.creative import WITHOUT_GLAMOUR
+        prior = {"misses": {"creative.glamour": 1000}}
+        for roll in range(100):
+            result = direction("Director", date(2026, 6, 1), prior, rolls=(roll, 99, 99, 99, 99), glamour=False)
+            self.assertNotEqual(result["creativeMode"], "glamour")
+            self.assertTrue(result["text"].endswith(WITHOUT_GLAMOUR))
+        self.assertNotIn(WITHOUT_GLAMOUR, direction("Director", date(2026, 6, 1))["text"])
+
+
 if __name__ == "__main__":
     unittest.main()

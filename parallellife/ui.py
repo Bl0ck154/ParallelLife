@@ -734,13 +734,21 @@ class App:
         ttk.Button(row, text="Open photos folder", command=open_refs).pack(side="left")
         ttk.Button(row, text="Allow / revoke", command=consent,
                    state="normal").pack(side="left", padx=8)
+        glamour = tk.BooleanVar(value=self.settings["glamour"])
+        def change_glamour():
+            try:
+                self.save_settings({**self.settings, "glamour": glamour.get()})
+            except (OSError, ValueError):
+                glamour.set(self.settings["glamour"])
+                self.alert("Could not save this setting.")
+        ttk.Checkbutton(row, text="Glamour in new images", variable=glamour,
+                        command=change_glamour).pack(side="right")
         consent_status()
         # Existing users keep the schedule first; a new user sees connection/photos first.
         first_setup = not self.records and not (self.root / "settings.json").exists()
         if first_setup:
-            ttk.Label(panel, text="Connect Codex, add reference photos, allow their use, then save your preferred schedule.",
+            ttk.Label(panel, text="Add reference photos, allow their use, then save your preferred schedule.",
                       style="Muted.TLabel", wraplength=620).pack(fill="x", before=photos_form, pady=(0, 8))
-            photos_form.pack_configure(after=codex_form)
         form = ttk.LabelFrame(panel, text="Automatic wallpaper changes", padding=(12, 8))
         if first_setup:
             form.pack(fill="x", pady=(0,8))
@@ -826,7 +834,7 @@ class App:
             panel = ttk.Frame(self.content)
             self.pages["updates"] = panel
             ttk.Label(panel, text="Application updates", style="Title.TLabel").pack(anchor="w", pady=(0,12))
-            form = ttk.LabelFrame(panel, text="GitHub · Bl0ck154/ParallelLife · main", padding=16)
+            form = ttk.LabelFrame(panel, text="GitHub · Bl0ck154/ParallelLife", padding=16)
             form.pack(fill="x")
             ttk.Label(form, textvariable=self.update_text, wraplength=600).pack(anchor="w", pady=(0,12))
             row = ttk.Frame(form)
@@ -838,8 +846,8 @@ class App:
             auto = ttk.Checkbutton(form, text="Automatically install available updates when idle",
                                    variable=self.auto_update, command=self.change_auto_update)
             auto.pack(anchor="w", pady=(14,6))
-            ttk.Label(form, text="Checks at startup, hourly while open, and after scheduled wallpaper runs. Local changes are never overwritten. "
-                      "Git uses your existing repository access; no credentials are requested or stored by the app.",
+            ttk.Label(form, text="Checks at startup, hourly while open, and after scheduled wallpaper runs. "
+                      "Your photos, wallpapers and settings are never touched.",
                       wraplength=620, style="Muted.TLabel").pack(anchor="w")
             report = self.root / "update-status.json"
             if report.is_file():

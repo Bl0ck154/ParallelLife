@@ -54,8 +54,15 @@ NUDGES = {
 }
 
 
+# Last word in the prompt when the owner switched glamour off in Settings.
+WITHOUT_GLAMOUR = ("HOUSEHOLD SETTING, overrides everything above: glamour, romance, flirtation and attraction are off. "
+                   "Nobody in the image is alluring, seductive, kissing or in a romantic pairing, and everyone wears "
+                   "ordinary, modest clothing that suits the scene. No swimwear, lingerie, boudoir or nudity, also not in "
+                   "artworks, posters or statues inside the scene. Keep every other kind of boldness, humor and invention.")
+
+
 def direction(base: str, today: date, prior: dict | None = None,
-              rolls: tuple[int, ...] | None = None) -> dict:
+              rolls: tuple[int, ...] | None = None, *, glamour: bool = True) -> dict:
     if rolls is None:
         rolls = tuple(random.randrange(100) for _ in range(5))
     if len(rolls) != 5 or any(type(r) is not int or not 0 <= r < 100 for r in rolls):
@@ -75,6 +82,8 @@ def direction(base: str, today: date, prior: dict | None = None,
         "detail": {"rich": 15, "simple": 20, "free": 65},
         "rendering": {"photographic": 50, "crafted": 20, "free": 30},
     }
+    if not glamour:
+        del groups["creative"]["glamour"]
     selected, misses = {}, {}
     for (group, weights), roll in zip(groups.items(), rolls):
         ages = {name: old.get(f"{group}.{name}", 0) for name in weights}
@@ -108,5 +117,7 @@ def direction(base: str, today: date, prior: dict | None = None,
                      "Express each applicable nudge through visible choices in the actual image-tool prompt. "
                      "Invent the specific subject, medium and story freely; respect identity, safety and desktop readability. "
                      "If a nudge is unsuitable, adapt its intent rather than forcing it.")
+    if not glamour:
+        parts.append(WITHOUT_GLAMOUR)
     return {"text": "\n\n".join(parts), "creativeMode": selected["creative"],
             "presenceMode": selected["presence"], "rotation": {"selected": selected, "misses": misses}}

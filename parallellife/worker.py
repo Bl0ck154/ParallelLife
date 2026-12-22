@@ -315,7 +315,7 @@ def _locked(root, director_file, generate, display_size, apply_wallpaper,
         director = director_file.read_text(encoding="utf-8-sig")
         prior = context[0].get("creativeRotation") if context else None
         recent = recent_context(context)
-        creative = direction(director, datetime.now().date(), prior)
+        creative = direction(director, datetime.now().date(), prior, glamour=settings["glamour"])
         recent_styles = [entry.get("style") or entry.get("plannedStyle")
                          for entry in recent[:4] if entry.get("style") or entry.get("plannedStyle")]
         visual = guidance(observations[:4], recent_styles=recent_styles)

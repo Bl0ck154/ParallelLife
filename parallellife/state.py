@@ -10,7 +10,7 @@ DEFAULTS = {
     "schemaVersion": 1, "codexPath": "", "referenceConsent": False,
     "consentFingerprint": "", "autoEnabled": False, "intervalHours": 24,
     "dailyTime": "09:00", "maxHistory": 100, "creativeFreedom": True,
-    "prefetchCount": 0,
+    "prefetchCount": 0, "glamour": True,
 }
 
 
@@ -34,7 +34,7 @@ def read_settings(root: Path) -> dict:
         raise ValueError("Invalid settings object.")
     values.update(raw)
     if (type(values["schemaVersion"]) is not int or values["schemaVersion"] != 1
-            or any(type(values[k]) is not bool for k in ("referenceConsent", "autoEnabled", "creativeFreedom"))
+            or any(type(values[k]) is not bool for k in ("referenceConsent", "autoEnabled", "creativeFreedom", "glamour"))
             or any(not isinstance(values[k], str) for k in ("codexPath", "consentFingerprint", "dailyTime"))
             or type(values["intervalHours"]) is not int or values["intervalHours"] not in (6, 12, 24, 168)
             or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", values["dailyTime"])
