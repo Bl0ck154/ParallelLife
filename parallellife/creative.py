@@ -61,8 +61,30 @@ WITHOUT_GLAMOUR = ("HOUSEHOLD SETTING, overrides everything above: glamour, roma
                    "artworks, posters or statues inside the scene. Keep every other kind of boldness, humor and invention.")
 
 
+def preferences(records: list[dict]) -> dict[str, float]:
+    """How thumbs change the chance of each nudge: {"creative.novelty": 0.8, ...}.
+
+    Every dislike takes a fifth off and a like gives it back, within limits: a style becomes
+    rarer or more frequent but is never excluded, so it can still win the owner over later.
+    "free" is the absence of a nudge, so a rating says nothing about it.
+    """
+    scores = {}
+    for record in records:
+        vote = {"like": 1, "dislike": -1}.get(record.get("rating"))
+        rotation = record.get("creativeRotation")
+        selected = rotation.get("selected") if isinstance(rotation, dict) else None
+        if vote is None or not isinstance(selected, dict):
+            continue
+        for group, name in selected.items():
+            if isinstance(name, str) and name in NUDGES.get(group, {}):
+                key = f"{group}.{name}"
+                scores[key] = scores.get(key, 0) + vote
+    return {key: min(2.5, max(0.25, 1.25 ** score)) for key, score in scores.items() if score}
+
+
 def direction(base: str, today: date, prior: dict | None = None,
-              rolls: tuple[int, ...] | None = None, *, glamour: bool = True) -> dict:
+              rolls: tuple[int, ...] | None = None, *, glamour: bool = True,
+              liking: dict[str, float] | None = None) -> dict:
     if rolls is None:
         rolls = tuple(random.randrange(100) for _ in range(5))
     if len(rolls) != 5 or any(type(r) is not int or not 0 <= r < 100 for r in rolls):
@@ -84,12 +106,16 @@ def direction(base: str, today: date, prior: dict | None = None,
     }
     if not glamour:
         del groups["creative"]["glamour"]
+    groups = {group: {name: weight * (liking or {}).get(f"{group}.{name}", 1) for name, weight in weights.items()}
+              for group, weights in groups.items()}
     selected, misses = {}, {}
     for (group, weights), roll in zip(groups.items(), rolls):
         ages = {name: old.get(f"{group}.{name}", 0) for name in weights}
         ages = {name: age if type(age) is int and 0 <= age <= 1000 else 0
                 for name, age in ages.items()}
-        tickets = {name: weight + 2 * ages[name] for name, weight in weights.items()}
+        # Waiting raises the chance too, but no faster than the owner's ratings allow.
+        tickets = {name: weight + 2 * ages[name] * (liking or {}).get(f"{group}.{name}", 1)
+                   for name, weight in weights.items()}
         overdue = [name for name, weight in weights.items() if ages[name] >= math.ceil(200 / weight)]
         if overdue:
             choice = max(overdue, key=ages.get)

@@ -44,7 +44,7 @@ The UI reads the existing gallery and provides a proportional wallpaper preview.
 
 Glamour and romance may occasionally appear, always tasteful and non-explicit. `python -m parallellife setup --glamour off` makes new images avoid them altogether.
 
-**Feedback:** thumbs up and thumbs down are mutually exclusive preference signals for future image generation; click the active thumb again to clear it. The star independently pins a wallpaper against automatic history cleanup. Clicking it again removes that protection without deleting the image immediately. Ratings are saved locally without starting a generation or changing the wallpaper. Already prepared wallpapers are reused; feedback applies to new generation, not previously generated images.
+**Feedback:** thumbs up and thumbs down are mutually exclusive preference signals for future image generation; click the active thumb again to clear it. Each rating also shifts the chance of the creative directions used in that picture: a dislike takes about a fifth off, further dislikes lower it more, and likes raise it again. No direction ever disappears, so it can still surprise you later. The star independently pins a wallpaper against automatic history cleanup. Clicking it again removes that protection without deleting the image immediately. Ratings are saved locally without starting a generation or changing the wallpaper. Already prepared wallpapers are reused; feedback applies to new generation, not previously generated images.
 
 ## Check Codex
 

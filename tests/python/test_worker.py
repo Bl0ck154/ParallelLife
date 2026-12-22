@@ -73,6 +73,22 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(self.invoke(mode="feedback", feedback_id=self.job, rating="like"), 0)
         self.assertEqual(history_at(self.root)[0]["rating"], "like")
 
+    def test_ratings_reach_the_choice_of_direction(self):
+        from parallellife.creative import direction
+        with patch("parallellife.creative.random.randrange", return_value=0):
+            self.assertEqual(self.invoke(), 0)
+        style = history_at(self.root)[0]["creativeRotation"]["selected"]["creative"]
+        self.assertEqual(style, "unhinged")
+        save_feedback(self.root, self.job, "dislike")
+        with patch("parallellife.worker.direction", side_effect=direction) as chosen:
+            self.assertEqual(self.invoke(job_id=str(uuid4())), 0)
+        self.assertEqual(chosen.call_args.kwargs["liking"]["creative.unhinged"], 0.8)
+        # Changing one's mind removes the effect completely.
+        save_feedback(self.root, self.job, "clear")
+        with patch("parallellife.worker.direction", side_effect=direction) as chosen:
+            self.assertEqual(self.invoke(job_id=str(uuid4())), 0)
+        self.assertEqual(chosen.call_args.kwargs["liking"], {})
+
     def test_many_photos_take_turns_within_the_image_tool_limit(self):
         for i in range(8):
             Image.new("RGB", (40 + i, 60), "green").save(self.refs / f"more{i}.png")
