@@ -29,7 +29,7 @@ def main() -> int:
     worker.add_argument("--rating", choices=["like","dislike","clear","favorite","unfavorite"])
     setup = commands.add_parser("setup", help="Set up photos, daily change and preferences without opening a window")
     setup.add_argument("--data-root", type=Path, default=None)
-    setup.add_argument("--photo", type=Path, action="append", default=[], help="Reference photo to add; repeat for up to five")
+    setup.add_argument("--photo", type=Path, action="append", default=[], help="Reference photo to add; repeat for several")
     setup.add_argument("--allow-photos", action="store_true",
                        help="Allow Codex to send the current reference photos to its online generation service")
     setup.add_argument("--daily", metavar="HH:MM", help="Change the wallpaper every day from this time; 'off' stops it")
