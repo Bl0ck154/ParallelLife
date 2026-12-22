@@ -1,0 +1,61 @@
+name: Windows installer
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "installer/**"
+      - "parallellife/release.py"
+      - "Uninstall.ps1"
+      - ".github/workflows/windows-installer.yml"
+permissions:
+  contents: read
+concurrency:
+  group: installer-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          if ($env:GITHUB_EVENT_NAME -eq 'release' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'The release tag does not match VERSION.' }
+          python installer/build.py build/stage
+          if ($LASTEXITCODE) { exit 1 }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$version" "/DStage=$PWD\build\stage" "/O$PWD\build" installer\ParallelLife.iss
+          if ($LASTEXITCODE) { exit 1 }
+          Get-Item build\ParallelLife-Setup.exe | Select-Object Name, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 1) } }
+      - name: Install, update and uninstall
+        shell: powershell
+        run: ./installer/check.ps1 -Setup build\ParallelLife-Setup.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ParallelLife-Setup
+          path: build/ParallelLife-Setup.exe
+          retention-days: 7
+          if-no-files-found: error
+  publish:
+    # The only job with write access: it runs no repository code and only for a published release.
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ParallelLife-Setup
+      - run: gh release upload "$GITHUB_REF_NAME" ParallelLife-Setup.exe --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -33,7 +33,7 @@ try {
     }
 
     $managed = Join-Path $env:LOCALAPPDATA 'Programs\ParallelLife'
-    if ($root -eq $managed -and -not ((Get-Item -LiteralPath $root).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    if ($root -eq $managed -and (Test-Path -LiteralPath (Join-Path $root '.git')) -and -not ((Get-Item -LiteralPath $root).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         $env:Path = (Join-Path $env:LOCALAPPDATA 'Programs\Git\cmd') + ';' + (Join-Path $env:ProgramFiles 'Git\cmd') + ';' + $env:Path
         $git = Get-Command git.exe -ErrorAction SilentlyContinue
         if ($git) {

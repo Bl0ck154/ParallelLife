@@ -1,4 +1,7 @@
-"""Noninteractive, fast-forward-only updates from the official Git checkout."""
+"""Noninteractive, fast-forward-only updates from the official Git checkout.
+
+The installed Windows edition has no Git; release.py handles it behind the same functions.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -95,7 +98,15 @@ def validate_checkout(root: Path, run=git) -> None:
         raise UpdateError("Local changes detected. Updates will not overwrite them.")
 
 
+def packaged(root: Path):
+    """The release updater for an installed copy, or None for a source checkout."""
+    from . import release
+    return release if release.installed(root) else None
+
+
 def auto_preference(root: Path, run=git) -> bool:
+    if release := packaged(root):
+        return release.auto_preference(root)
     try:
         return run(root, "config", "--local", "--type=bool", "--default=true", "--get", "parallellife.autoupdate") == "true"
     except UpdateError:
@@ -103,12 +114,17 @@ def auto_preference(root: Path, run=git) -> bool:
 
 
 def set_auto(root: Path, enabled: bool, run=git) -> None:
+    if release := packaged(root):
+        release.set_auto(root, enabled)
+        return
     # Preference belongs to this checkout, not the legacy application data.
     validate_checkout(root, run)
     run(root, "config", "--local", "parallellife.autoupdate", "true" if enabled else "false")
 
 
 def check(root: Path, run=git) -> Update:
+    if release := packaged(root):
+        return release.check(root)
     automatic = None
     try:
         validate_checkout(root, run)
@@ -161,6 +177,8 @@ def verify_target(root: Path, update: Update, run=git) -> None:
 
 
 def install(root: Path, expected: Update, run=git, *, data_root: Path | None = None) -> Update:
+    if release := packaged(root):
+        return release.prepare(root, expected, data_root)
     try:
         if expected.state != "available" or not SHA.fullmatch(expected.target):
             raise UpdateError("No verified update is available.")
@@ -200,7 +218,7 @@ def install(root: Path, expected: Update, run=git, *, data_root: Path | None = N
 @contextmanager
 def ui_guard(root: Path):
     """The UI holds this checkout lock; unattended installation holds it too."""
-    if not (root / ".git").exists():
+    if not (root / ".git").exists() and not packaged(root):
         yield
         return
     with file_lock(root / ".parallellife-ui.lock"):
@@ -241,11 +259,16 @@ def scheduled_update(root: Path, data_root: Path) -> None:
             atomic_json(data_root / "update-status.json",
                         {"state": result.state, "message": result.message,
                          "version": result.version, "updatedUtc": datetime.now(timezone.utc).isoformat()})
+        if result.state == "installed" and (release := packaged(root)):
+            release.start(root, reopen=False)
     except (OSError, ValueError, UpdateError):
         pass
 
 
 def restart(root: Path, data_root: Path) -> None:
+    if release := packaged(root):
+        release.start(root, reopen=True)
+        return
     executable = str(windowless_python(Path(sys.executable)))
     subprocess.Popen([executable, "-m", "parallellife", "ui", "--data-root", str(data_root)],
                      cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
