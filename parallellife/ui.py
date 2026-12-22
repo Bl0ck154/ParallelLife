@@ -93,6 +93,21 @@ def open_folder(path: Path, *, select: bool = False) -> None:
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def remove_marks(size: int = 24) -> tuple:
+    """A round translucent cross for the corner of a photo: (resting, under the pointer)."""
+    from PIL import ImageDraw
+    marks = []
+    for alpha in (120, 220):
+        big = Image.new("RGBA", (size * 4, size * 4), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(big)
+        draw.ellipse((0, 0, size * 4 - 1, size * 4 - 1), fill=(20, 24, 36, alpha))
+        near, far = size * 1.42, size * 2.58
+        for line in ((near, near, far, far), (near, far, far, near)):
+            draw.line(line, fill="white", width=size // 4)
+        marks.append(ImageTk.PhotoImage(big.resize((size, size), Image.Resampling.LANCZOS)))
+    return tuple(marks)
+
+
 class App:
     def __init__(self, window: tk.Tk, root: Path, checkout: Path):
         self.window, self.root, self.checkout = window, root, checkout
@@ -780,6 +795,15 @@ class App:
                 if scroll.winfo_manager():
                     canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
             canvas.bind("<MouseWheel>", wheel)
+            def hover(event):
+                # The cross belongs to the photo under the pointer; the others stay clean.
+                x, y = canvas.canvasx(event.x), canvas.canvasy(event.y)
+                under = {tag for item in canvas.find_overlapping(x, y, x, y) for tag in canvas.gettags(item)}
+                for tag in panel.tiles:
+                    canvas.itemconfigure(tag + "x", state="normal" if tag in under else "hidden")
+            canvas.bind("<Motion>", hover)
+            canvas.bind("<Leave>", hover)
+            panel.marks = remove_marks()
             panel.shown, panel.tiles, panel.layout = None, [], layout
             panel.parts = canvas, state, detail, add, allow, create
         self.sync_photos()
@@ -803,9 +827,8 @@ class App:
             for tag, path in zip(panel.tiles, paths):
                 canvas.create_rectangle(1, 1, 129, 161, fill="#ffffff", outline=self.palette["line"], tags=tag)
                 picture = canvas.create_image(1, 1, anchor="nw", tags=(tag, "picture"))
-                mark = (tag, tag + "x")
-                canvas.create_rectangle(100, 6, 124, 30, fill="#ffffff", outline=self.palette["line"], tags=mark)
-                canvas.create_text(112, 17, text="×", font=("TkDefaultFont", 13), fill=self.palette["ink"], tags=mark)
+                canvas.create_image(123, 7, anchor="ne", image=panel.marks[0], activeimage=panel.marks[1],
+                                    state="hidden", tags=(tag, tag + "x"))
                 canvas.tag_bind(tag, "<Double-Button-1>", lambda _, path=path: open_folder(path))
                 canvas.tag_bind(tag + "x", "<Button-1>", lambda _, path=path: self.window.after_idle(self.remove_photo, path))
                 canvas.tag_bind(tag + "x", "<Enter>", lambda _: canvas.configure(cursor="hand2"))

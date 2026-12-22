@@ -65,7 +65,9 @@ def check_photos(window, app, folder):
             viewer.assert_called_once_with(page.shown[0])
         def click_remove():
             double_click.time += 5000
-            for event in ("<ButtonPress-1>", "<ButtonRelease-1>"):
+            canvas.event_generate("<Motion>", x=60, y=90)
+            assert [canvas.itemcget(tag + "x", "state") for tag in page.tiles[:2]] == ["normal", "hidden"][:len(page.tiles)]
+            for event in ("<Motion>", "<ButtonPress-1>", "<ButtonRelease-1>"):
                 canvas.event_generate(event, x=112, y=17, time=double_click.time)
             window.update()
         with patch("parallellife.ui.messagebox.askyesno", return_value=False) as question:
