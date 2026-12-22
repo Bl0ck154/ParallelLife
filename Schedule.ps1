@@ -47,6 +47,19 @@ function Get-ParallelScheduleAction {
     New-ScheduledTaskAction -Execute $Python -Argument $argsText -WorkingDirectory $Checkout
 }
 
+function New-ParallelUnlockTrigger {
+    param([string]$UserId)
+    # New-ScheduledTaskTrigger has no option for unlocking; 8 is TASK_SESSION_UNLOCK.
+    $class = Get-CimClass -Namespace ROOT\Microsoft\Windows\TaskScheduler -ClassName MSFT_TaskSessionStateChangeTrigger
+    New-CimInstance -CimClass $class -ClientOnly -Property @{ Enabled = $true; StateChange = [uint32]8; UserId = $UserId }
+}
+
+function Test-ParallelTriggerOwner {
+    param($Trigger)
+    if (@($Trigger).Count -ne 1 -or -not @($Trigger)[0].UserId) { return $false }
+    try { (Get-ParallelTaskOwnerSid -UserId @($Trigger)[0].UserId) -eq (Get-ParallelScheduleIdentity) } catch { $false }
+}
+
 function Get-ParallelScheduleTask {
     $tasks = @(Get-ScheduledTask -ErrorAction Stop |
         Where-Object { $_.TaskPath -eq '\' -and $_.TaskName -eq 'ParallelLife' })
@@ -74,18 +87,15 @@ function Get-ParallelScheduleStatus {
     $actions = @($task.Actions)
     $hourly = @($task.Triggers | Where-Object { $_.Repetition -and $_.Repetition.Interval -eq 'PT1H' })
     $logon = @($task.Triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' -and $_.Enabled })
+    $unlock = @($task.Triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskSessionStateChangeTrigger' -and $_.StateChange -eq 8 -and $_.Enabled })
     $start = [DateTime]::MinValue
     $clockMatches = $hourly.Count -eq 1 -and [DateTime]::TryParse($hourly[0].StartBoundary, [ref]$start) -and $start.Minute -eq [int]$DailyTime.Substring(3, 2)
     if ($IntervalHours -eq 24) { $clockMatches = $clockMatches -and $start.Hour -eq [int]$DailyTime.Substring(0, 2) }
-    $logonMatches = $false
-    if ($logon.Count -eq 1 -and $logon[0].UserId) {
-        try { $logonMatches = (Get-ParallelTaskOwnerSid -UserId $logon[0].UserId) -eq (Get-ParallelScheduleIdentity) } catch { }
-    }
     $matches = $Enabled -and $task.State -ne 'Disabled' -and $actions.Count -eq 1 -and
         $actions[0].Execute -eq $expected.Execute -and $actions[0].Arguments -ceq $expected.Arguments -and
         $actions[0].WorkingDirectory -eq $expected.WorkingDirectory -and
         $hourly.Count -eq 1 -and $hourly[0].Enabled -and $clockMatches -and
-        $logonMatches -and
+        (Test-ParallelTriggerOwner $logon) -and (Test-ParallelTriggerOwner $unlock) -and
         $task.Settings.StartWhenAvailable -and $task.Settings.MultipleInstances -eq 'IgnoreNew' -and
         -not $task.Settings.WakeToRun
     $info = Get-ScheduledTaskInfo -TaskName 'ParallelLife' -TaskPath '\' -ErrorAction Stop
@@ -151,6 +161,8 @@ function Set-ParallelSchedule {
     # side effects when nothing is due.
     $triggers = @(New-ScheduledTaskTrigger -Once -At $start -RepetitionInterval (New-TimeSpan -Hours 1))
     $triggers += New-ScheduledTaskTrigger -AtLogOn -User $sid
+    # Many computers are locked or asleep overnight and never sign out.
+    $triggers += New-ParallelUnlockTrigger -UserId $sid
     $principal = New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -WakeToRun:$false
     $task = New-ScheduledTask -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Description 'Generate a ParallelLife desktop wallpaper when due.'

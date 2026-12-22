@@ -30,7 +30,8 @@ def main() -> int:
     setup.add_argument("--photo", type=Path, action="append", default=[], help="Reference photo to add; repeat for several")
     setup.add_argument("--allow-photos", action="store_true",
                        help="Allow Codex to send the current reference photos to its online generation service")
-    setup.add_argument("--daily", metavar="HH:MM", help="Change the wallpaper every day from this time; 'off' stops it")
+    setup.add_argument("--daily", metavar="HH:MM", help="Change the wallpaper every day from this time; "
+                       "'sign-in' has a new one ready when you sign in or unlock the computer; 'off' stops it")
     setup.add_argument("--ahead", type=int, choices=range(4), help="Wallpapers to prepare in advance")
     setup.add_argument("--glamour", choices=["on", "off"], help=argparse.SUPPRESS)
     ui = commands.add_parser("ui", help="Open the shared Python interface")

@@ -8,7 +8,7 @@ from PIL import Image
 
 from parallellife.schedule import ScheduleError
 from parallellife.setup import apply
-from parallellife.state import read_settings
+from parallellife.state import SIGN_IN, read_settings
 
 
 class SetupTest(unittest.TestCase):
@@ -32,6 +32,11 @@ class SetupTest(unittest.TestCase):
         self.assertTrue(self.schedule.call_args.args[1])
         self.assertEqual(self.apply(daily="off")["daily"], "off")
         self.assertFalse(self.schedule.call_args.args[1])
+
+    def test_daily_change_at_sign_in(self):
+        self.assertEqual(self.apply(daily="sign-in")["daily"], SIGN_IN)
+        self.assertTrue(self.schedule.call_args.args[1])
+        self.assertEqual(read_settings(self.root)["dailyTime"], SIGN_IN)
 
     def test_glamour_is_off_until_switched_on_and_then_stays(self):
         self.assertFalse(read_settings(self.root)["glamour"])

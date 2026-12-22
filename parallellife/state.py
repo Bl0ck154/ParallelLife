@@ -44,6 +44,9 @@ def read_settings(root: Path) -> dict:
     return values
 
 
+# "When I sign in": the day starts before anyone gets up, so the first sign-in or unlock already shows a new picture.
+SIGN_IN = "04:00"
+
 MAX_PHOTOS = 50
 PHOTOS_PER_IMAGE = 5  # the image tool inside Codex refuses more (MAX_EDIT_IMAGES)
 

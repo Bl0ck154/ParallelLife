@@ -23,7 +23,7 @@ from . import updater
 
 from .doctor import diagnose, synthetic_image
 from .desktop import DesktopError, copy_wallpaper_image
-from .state import MAX_PHOTOS, PHOTOS_PER_IMAGE, consent_matches, fingerprint, plain, read_settings
+from .state import MAX_PHOTOS, PHOTOS_PER_IMAGE, SIGN_IN, consent_matches, fingerprint, plain, read_settings
 from .worker import atomic_json, directory, history_at, save_feedback
 from .images import thumbnail
 from .ui_model import import_references, references, remove_reference, gallery_image, diagnostic_summary, image_prompt, caption_meta
@@ -962,7 +962,8 @@ class App:
         aheads = {"None": 0, "1 wallpaper": 1, "2 wallpapers": 2, "3 wallpapers": 3}
         automatic = tk.BooleanVar(value=self.settings["autoEnabled"])
         interval = tk.StringVar(value=next((k for k, v in intervals.items() if v == self.settings["intervalHours"]), "Every day"))
-        daily = tk.StringVar(value=self.settings["dailyTime"])
+        sign_in = "When I sign in"
+        daily = tk.StringVar(value=sign_in if self.settings["dailyTime"] == SIGN_IN else self.settings["dailyTime"])
         ahead = tk.StringVar(value=next((k for k, v in aheads.items() if v == self.settings["prefetchCount"]), "None"))
         state = "normal"
         pick = "readonly"
@@ -972,7 +973,8 @@ class App:
         grid = ttk.Frame(form)
         grid.pack(fill="x", pady=(10, 0))
         fields = (("How often", ttk.Combobox(grid, textvariable=interval, values=tuple(intervals), state=pick)),
-                  ("First change at (HH:MM)", ttk.Entry(grid, textvariable=daily, state=state)),
+                  ("First change at (HH:MM)", ttk.Combobox(grid, textvariable=daily, values=(sign_in, "07:00", "08:00", "09:00"),
+                                                           state=state)),
                   ("Prepare in advance", ttk.Combobox(grid, textvariable=ahead, values=tuple(aheads), state=pick)))
         for column, (label, control) in enumerate(fields):
             grid.columnconfigure(column, weight=1, uniform="field")
@@ -981,7 +983,7 @@ class App:
         def save():
             try:
                 values = {**self.settings, "codexPath":self.codex.get(), "autoEnabled":automatic.get(),
-                          "intervalHours":intervals[interval.get()], "dailyTime":daily.get(),
+                          "intervalHours":intervals[interval.get()], "dailyTime":SIGN_IN if daily.get() == sign_in else daily.get(),
                           "prefetchCount":aheads[ahead.get()]}
                 plan = current_plan(self.root, values, self.checkout)
                 old = dict(self.settings)
