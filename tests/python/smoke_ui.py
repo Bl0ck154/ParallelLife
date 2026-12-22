@@ -1,6 +1,7 @@
 """Actual Tk construction against synthetic, isolated data. No Codex or desktop calls."""
 from pathlib import Path
 from contextlib import nullcontext
+import shutil
 import tempfile
 from uuid import uuid4
 from unittest.mock import patch
@@ -13,6 +14,65 @@ from PIL import Image
 from parallellife.ui import App, launch
 from parallellife.updater import Update
 from parallellife.worker import atomic_json
+
+
+def double_click(widget):
+    # Time moves on first, so an earlier synthetic press cannot turn this into a triple click.
+    double_click.time += 5000
+    for offset in (0, 60):
+        for event in ("<ButtonPress-1>", "<ButtonRelease-1>"):
+            widget.event_generate(event, x=10, y=10, time=double_click.time + offset)
+    widget.update()
+
+
+double_click.time = 100000
+
+
+def check_photos(window, app, photo):
+    """Add, allow, use and remove a photo entirely on the Photos page."""
+    tiles, state, _, allow, create = app.pages["photos"].parts
+    def shown():
+        return [w for cell in tiles.winfo_children() for w in cell.winfo_children() if isinstance(w, tk.Button)]
+    assert len(shown()) == 5 and all("Add photo" in tile.cget("text") for tile in shown())
+    assert not allow.winfo_manager() and not create.winfo_manager()
+    Image.new("RGB", (400, 600), "green").save(photo)
+    try:
+        with patch("parallellife.ui.filedialog.askopenfilenames", return_value=(str(photo),)):
+            shown()[0].invoke()
+        assert allow.cget("text") == "Allow these photos" and not create.winfo_manager()
+        deadline = time.monotonic() + 4
+        while shown()[0].cget("image") == str(app.pages["photos"].empty) and time.monotonic() < deadline:
+            window.update()
+            time.sleep(.02)
+        assert shown()[0].cget("image") != str(app.pages["photos"].empty), "photo thumbnail did not appear"
+        allow.invoke()
+        assert app.settings["referenceConsent"] and create.winfo_manager()
+        with patch.object(app, "start_worker") as worker:
+            create.invoke()
+            worker.assert_called_once()
+        assert app.current_page == "home"
+        app.navigate("photos")
+        # A file dropped into the folder shows up by itself and needs permission again.
+        Image.new("RGB", (300, 300), "red").save(app.root / "references" / "second.png")
+        app.refresh()
+        assert allow.cget("text") == "Allow these photos" and not create.winfo_manager()
+        remove = [w for cell in tiles.winfo_children() for w in cell.winfo_children() if isinstance(w, tk.ttk.Button)]
+        assert len(remove) == 2
+        with patch("parallellife.ui.messagebox.askyesno", return_value=False):
+            remove[0].invoke()
+        assert len(list((app.root / "references").iterdir())) == 2
+        for _ in range(2):
+            remove = [w for cell in tiles.winfo_children() for w in cell.winfo_children() if isinstance(w, tk.ttk.Button)]
+            with patch("parallellife.ui.messagebox.askyesno", return_value=True):
+                remove[0].invoke()
+        assert not list((app.root / "references").iterdir()) and photo.exists()
+        assert state.cget("text") == "Add your first photo"
+        # Generating without permission leads here instead of only complaining.
+        app.navigate("home")
+        app.start_generation()
+        assert app.current_page == "photos" and app.process is None
+    finally:
+        photo.unlink(missing_ok=True)
 
 
 def main():
@@ -48,10 +108,13 @@ def main():
             fresh_window = tk.Tk()
             fresh_app = App(fresh_window, fresh, checkout)
             try:
-                assert fresh_app.current_page == "settings"
+                assert fresh_app.current_page == "photos"
                 assert str(fresh_app.generate_button.cget("state")) == "normal"
+                assert not [p for p in fresh.rglob("*") if p.is_file()], "Opening the app wrote local data"
+                check_photos(fresh_window, fresh_app, root.parent / (root.name + "-photo.png"))
             finally:
                 fresh_app.destroy()
+            shutil.rmtree(fresh, ignore_errors=True)
             calls.clear()
             window = tk.Tk()
             app = App(window, root, checkout)
@@ -115,7 +178,7 @@ def main():
                     from PIL import ImageGrab
                     folder = Path(capture_dir)
                     folder.mkdir(parents=True, exist_ok=True)
-                    for name in ("home", "gallery", "settings", "updates"):
+                    for name in ("home", "gallery", "photos", "settings", "updates"):
                         app.navigate(name)
                         window.update()
                         x,y = window.winfo_rootx(),window.winfo_rooty()
@@ -155,6 +218,15 @@ def main():
                 panel = app.pages["gallery"]
                 cards = [w for w in gallery_widgets if isinstance(w, tk.Button)]
                 assert len(cards) == 2
+                # Thumbnails arrive from the background thread after the page is already usable.
+                until(lambda: all(card.cget("image") != str(panel.empty) for card in cards))
+                assert not app.thumbnail_waiting
+                with patch("parallellife.ui.open_folder") as viewer:
+                    double_click(previews[0])
+                    viewer.assert_called_once_with(wallpapers / (ident + ".jpg"))
+                with patch("parallellife.ui.open_folder") as viewer:
+                    double_click(cards[1])
+                    viewer.assert_called_once_with(wallpapers / (older + ".jpg"))
                 cards[1].invoke()
                 window.update_idletasks()
                 size = (previews[0].winfo_width(), previews[0].winfo_height())
@@ -182,9 +254,12 @@ def main():
                 with patch("parallellife.ui.open_folder") as viewer:
                     app.viewer_button.invoke()
                     viewer.assert_called_once_with(wallpapers / (ident + ".jpg"))
+                with patch("parallellife.ui.open_folder") as viewer:
+                    double_click(app.preview)
+                    viewer.assert_called_once_with(wallpapers / (ident + ".jpg"))
                 assert not any(isinstance(c, tk.Toplevel) for c in window.winfo_children())
                 window.geometry("800x620")
-                for name in ("gallery", "settings", "updates", "home"):
+                for name in ("gallery", "photos", "settings", "updates", "home"):
                     app.navigate(name)
                     window.update_idletasks()
                     page = app.pages[name]

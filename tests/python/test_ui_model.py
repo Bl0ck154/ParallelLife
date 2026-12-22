@@ -8,7 +8,9 @@ from uuid import uuid4
 
 from PIL import Image
 
-from parallellife.ui_model import import_references, gallery_image, record_details, references, diagnostic_summary, gallery_sections
+from parallellife.images import thumbnail
+from parallellife.state import consent_matches, fingerprint
+from parallellife.ui_model import import_references, remove_reference, gallery_image, record_details, references, diagnostic_summary, gallery_sections
 
 
 class UiModelTest(unittest.TestCase):
@@ -82,6 +84,39 @@ class UiModelTest(unittest.TestCase):
         self.assertEqual(import_references(self.root, [original]), 1)
         self.assertEqual(len(references(self.root)), 2)
         self.assertNotEqual(first.read_bytes(), original.read_bytes())
+
+    def test_removing_a_photo_keeps_permission_for_the_others_only(self):
+        for name, colour in (("a.png", "red"), ("b.png", "blue")):
+            source = self.root / name
+            Image.new("RGB", (40, 60), colour).save(source)
+            import_references(self.root, [source])
+        paths = references(self.root)
+        allowed = {"referenceConsent": True, "consentFingerprint": fingerprint(paths), "dailyTime": "09:00"}
+        with self.assertRaises(ValueError):
+            remove_reference(self.root, allowed, self.root / "a.png")
+        after = remove_reference(self.root, allowed, paths[0])
+        self.assertEqual(references(self.root), paths[1:])
+        self.assertTrue(consent_matches(after, paths[1:]))
+        self.assertEqual(after["dailyTime"], "09:00")
+        last = remove_reference(self.root, after, paths[1])
+        self.assertFalse(last["referenceConsent"])
+        self.assertEqual((references(self.root), last["consentFingerprint"]), ([], ""))
+        self.assertTrue((self.root / "a.png").is_file())
+
+    def test_removing_a_photo_never_grants_permission(self):
+        for name, colour in (("a.png", "red"), ("b.png", "blue")):
+            source = self.root / name
+            Image.new("RGB", (40, 60), colour).save(source)
+            import_references(self.root, [source])
+        paths = references(self.root)
+        stale = {"referenceConsent": True, "consentFingerprint": fingerprint(paths[:1])}
+        self.assertFalse(remove_reference(self.root, stale, paths[1])["referenceConsent"])
+
+    def test_thumbnail_is_exactly_the_requested_size(self):
+        for name, size in (("wide.jpg", (3840, 2160)), ("tall.png", (300, 900)), ("tiny.jpg", (20, 20))):
+            path = self.root / name
+            Image.new("RGB", size, "teal").save(path)
+            self.assertEqual(thumbnail(path, (96, 54)).size, (96, 54))
 
     def test_invalid_selection_does_not_change_references(self):
         original = self.root / "good.png"

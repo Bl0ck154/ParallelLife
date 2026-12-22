@@ -25,7 +25,8 @@ from .doctor import diagnose, synthetic_image
 from .desktop import DesktopError, copy_wallpaper_image
 from .state import consent_matches, fingerprint, plain, read_settings
 from .worker import atomic_json, directory, history_at, save_feedback
-from .ui_model import import_references, references, gallery_image, diagnostic_summary, image_prompt, caption_meta
+from .images import thumbnail
+from .ui_model import import_references, references, remove_reference, gallery_image, diagnostic_summary, image_prompt, caption_meta
 from .schedule import configure, current_plan, windows_schedule, schedule_summary, ScheduleError
 
 
@@ -217,7 +218,7 @@ class App:
         self.status_detail = ""
         self.status = ttk.Button(header, style="HeaderStatus.TButton", command=self.show_status_detail)
         self.nav_buttons = {}
-        for name, label in (("home", "Home"), ("gallery", "Gallery"), ("settings", "Settings")):
+        for name, label in (("home", "Home"), ("gallery", "Gallery"), ("photos", "Photos"), ("settings", "Settings")):
             button = ttk.Button(nav, text=label, style="Nav.TButton", command=lambda n=name: self.navigate(n))
             button.pack(side="left", padx=3)
             self.nav_buttons[name] = button
@@ -227,6 +228,13 @@ class App:
         self.content.columnconfigure(0, weight=1)
         self.content.rowconfigure(0, weight=1)
         self.pages = {}
+        # Thumbnails are decoded on a background thread; the window only receives finished ones.
+        self.thumbnails = {}
+        self.thumbnail_jobs = queue.SimpleQueue()
+        self.thumbnail_results = queue.SimpleQueue()
+        self.thumbnail_waiting = {}
+        self.thumbnail_after = None
+        self.thumbnail_thread = None
         self.current_page = "home"
         body = ttk.Frame(self.content)
         self.pages["home"] = body
@@ -235,6 +243,7 @@ class App:
         self.preview.pack(fill="both", expand=True)
         self.preview.bind("<Configure>", self.resize_preview)
         self.preview.bind("<Button-3>", lambda e: self.image_menu(e, self.selected))
+        self.preview.bind("<Double-Button-1>", lambda _: self.open_image())
         self.concept = ttk.Label(body, wraplength=620)
         self.concept.pack(fill="x", pady=(8, 4))
         self.concept.bind("<Configure>", lambda e: self.concept.configure(wraplength=max(1,e.width)))
@@ -256,7 +265,7 @@ class App:
         self.navigate("home")
         self.refresh()
         if not self.records and not (self.root / "settings.json").exists():
-            self.navigate("settings")
+            self.navigate("photos")
         self.poll_after = self.window.after(750, self.poll)
         window.protocol("WM_DELETE_WINDOW", self.close)
         self.codex.trace_add("write", self.runtime_changed)
@@ -283,7 +292,7 @@ class App:
         self.destroy()
 
     def destroy(self):
-        for name in ("probe_after", "poll_after", "startup_update_after", "periodic_update_after", "scheduler_after"):
+        for name in ("thumbnail_after", "probe_after", "poll_after", "startup_update_after", "periodic_update_after", "scheduler_after"):
             callback = getattr(self, name, None)
             if callback is not None:
                 try:
@@ -328,6 +337,13 @@ class App:
                              state="normal" if self.selected and not busy else "disabled")
         if self.current_page == "gallery":
             self.gallery()
+        elif self.current_page == "photos":
+            # Photos dropped straight into the folder appear without a restart.
+            try:
+                if references(self.root) != self.pages["photos"].shown:
+                    self.sync_photos()
+            except (OSError, ValueError):
+                pass
 
     def rating_look(self, key, active):
         """Button options for a rating toggle: colour emoji when available, faded until chosen."""
@@ -430,6 +446,7 @@ class App:
             # Cover is a display-only center crop; the gallery preview
             # continues to use the original uncropped wallpaper.
             with Image.open(self.loaded_path) as image:
+                image.draft("RGB", (w, h))
                 with ImageOps.fit(image.convert("RGB"), (w, h), method=Image.Resampling.LANCZOS) as fitted:
                     self.photo = ImageTk.PhotoImage(fitted)
             self.preview.create_image(0, 0, image=self.photo, anchor="nw")
@@ -444,6 +461,9 @@ class App:
             return
         if name == "gallery":
             self.gallery()
+            return
+        if name == "photos":
+            self.photos_page()
             return
         if name == "settings":
             self.settings_window()
@@ -460,6 +480,55 @@ class App:
         self.pages[name].tkraise()
         for key, button in self.nav_buttons.items():
             button.configure(style="ActiveNav.TButton" if key == name else "Nav.TButton")
+
+    def load_thumbnail(self, path, size, show, centering=(0.5, 0.5)):
+        """Call show(photo) now when cached, otherwise as soon as the background thread has it."""
+        try:
+            key = (path, path.stat().st_mtime_ns, size)
+        except OSError:
+            return
+        if key in self.thumbnails:
+            show(self.thumbnails[key])
+            return
+        if key in self.thumbnail_waiting:
+            self.thumbnail_waiting[key].append(show)
+            return
+        # Widgets stay on this thread: the background one only ever sees paths and pixels.
+        self.thumbnail_waiting[key] = [show]
+        self.thumbnail_jobs.put((key, centering))
+        if self.thumbnail_thread is None:
+            jobs, results = self.thumbnail_jobs, self.thumbnail_results
+            def work():
+                while True:
+                    key, centering = jobs.get()
+                    try:
+                        image = thumbnail(key[0], key[2], centering)
+                    except Exception:
+                        image = None  # a damaged picture keeps its empty frame
+                    results.put((key, image))
+            self.thumbnail_thread = threading.Thread(target=work, daemon=True)
+            self.thumbnail_thread.start()
+        if self.thumbnail_after is None:
+            self.thumbnail_after = self.window.after(15, self.show_thumbnails)
+
+    def show_thumbnails(self):
+        self.thumbnail_after = None
+        for _ in range(8):  # small batches keep clicks and scrolling responsive
+            try:
+                key, image = self.thumbnail_results.get_nowait()
+            except queue.Empty:
+                break
+            waiting = self.thumbnail_waiting.pop(key)
+            if image is None:
+                continue
+            self.thumbnails[key] = ImageTk.PhotoImage(image)
+            for show in waiting:
+                try:
+                    show(self.thumbnails[key])
+                except tk.TclError:
+                    pass  # its page was rebuilt meanwhile
+        if self.thumbnail_waiting:
+            self.thumbnail_after = self.window.after(15, self.show_thumbnails)
 
     def gallery(self):
         if "gallery" in self.pages:
@@ -513,30 +582,30 @@ class App:
         list_canvas.bind("<Configure>",list_layout)
         items.bind("<Configure>",list_layout)
         list_canvas.bind("<MouseWheel>", lambda e: list_canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
-        panel.thumbnails = []
+        empty = panel.empty = tk.PhotoImage(master=panel, width=96, height=54)
         cards = []
         def card_text(record):
             concept = record["concept"]
             title = concept[:34].rstrip() + ("…" if len(concept) > 34 else "")
-            marks = ("★" if record["favorite"] else "") + {"like": " 👍", "dislike": " 👎"}.get(record["rating"], "")
+            # Words, not emoji: the first emoji in a Tk label costs a quarter of a second of font search.
+            marks = ("★ " if record["favorite"] else "") + {"like": "Liked", "dislike": "Disliked"}.get(record["rating"], "")
             date = caption_meta(record).split("   ·   ")[0].split(",")[0]
             return f"{title}\n{date}  {marks}".rstrip()
         for i, record in enumerate(records):
-            thumb = None
-            try:
-                with Image.open(gallery_image(self.root, record)) as image:
-                    thumb = ImageTk.PhotoImage(ImageOps.fit(image.convert("RGB"), (96, 54), method=Image.Resampling.LANCZOS))
-                panel.thumbnails.append(thumb)
-            except (OSError, ValueError):
-                pass
             card = tk.Button(items, text=card_text(record),
                              compound="left", anchor="w", justify="left", wraplength=150,
                              relief="flat", borderwidth=0, padx=8, pady=6,
                              bg="#ffffff", fg=self.palette["ink"], activebackground=self.palette["soft"], highlightthickness=1, highlightbackground=self.palette["line"],
-                             command=lambda i=i: select(i), **({"image": thumb} if thumb else {}))
+                             command=lambda i=i: select(i), image=empty)
             card.pack(fill="x", pady=(0, 5))
             card.bind("<MouseWheel>", lambda e: list_canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
+            card.bind("<Double-Button-1>", lambda _, i=i: self.open_image(records[i]))
             cards.append(card)
+            try:
+                path = gallery_image(self.root, record)
+            except (OSError, ValueError):
+                continue
+            self.load_thumbnail(path, (96, 54), lambda photo, card=card: card.configure(image=photo))
         preview = tk.Canvas(right, bg=self.palette["bg"], highlightthickness=0, width=1, height=1)
         preview.pack(fill="both", expand=True)
         caption = ttk.Label(right, wraplength=600, justify="left")
@@ -561,12 +630,17 @@ class App:
             w,h = preview.winfo_width(),preview.winfo_height()
             if min(w,h) <= 1:
                 return
-            preview.delete("all")
             record = selected()
+            key = (record["id"] if record else None, w, h)
+            if key == getattr(preview, "drawn", None):
+                return
+            preview.drawn = key
+            preview.delete("all")
             try:
                 if not record:
                     raise ValueError()
                 with Image.open(gallery_image(self.root, record)) as image:
+                    image.draft("RGB", (w, h))
                     # Whole image, centred; the canvas matches the page so there are no bars.
                     fitted = ImageOps.contain(image.convert("RGB"), (w, h), method=Image.Resampling.LANCZOS)
                     preview.photo = ImageTk.PhotoImage(fitted)
@@ -631,12 +705,140 @@ class App:
             rate_buttons[key] = button
         preview.bind("<Configure>", draw)
         preview.bind("<Button-3>", lambda e: self.image_menu(e, selected()))
+        preview.bind("<Double-Button-1>", lambda _: self.open_image(selected()) if selected() else None)
         if records:
             select(next((i for i, r in enumerate(records) if r["id"] == self.gallery_selected_id), 0))
         else:
             caption.configure(text="No wallpapers yet.")
             change(redraw=False)
         self.show_page("gallery")
+
+    def photos_page(self):
+        """The people for the wallpapers: five visible places, and one permission for all of them."""
+        if "photos" not in self.pages:
+            panel = ttk.Frame(self.content)
+            self.pages["photos"] = panel
+            ttk.Label(panel, text="Your photos", style="Title.TLabel").pack(anchor="w")
+            intro = ttk.Label(panel, style="Muted.TLabel", text="ParallelLife turns the person in these photos into the hero of your "
+                              "wallpapers. Add one to five clear photos where the face is easy to see.")
+            intro.pack(fill="x", pady=(4, 14))
+            intro.bind("<Configure>", lambda e: intro.configure(wraplength=max(1, e.width)))
+            tiles = ttk.Frame(panel)
+            tiles.pack(anchor="w")
+            state = ttk.Label(panel, style="Section.TLabel")
+            state.pack(anchor="w", pady=(18, 2))
+            detail = ttk.Label(panel, style="Muted.TLabel")
+            detail.pack(fill="x")
+            detail.bind("<Configure>", lambda e: detail.configure(wraplength=max(1, e.width)))
+            row = ttk.Frame(panel)
+            row.pack(fill="x", pady=(12, 0))
+            allow = ttk.Button(row, command=self.change_consent)
+            create = ttk.Button(row, text="Create wallpaper", style="Primary.TButton", command=self.create_first)
+            ttk.Button(row, text="Open photos folder", command=self.open_references).pack(side="right")
+            panel.empty = tk.PhotoImage(master=panel, width=136, height=170)
+            panel.shown = None
+            panel.parts = tiles, state, detail, allow, create
+        self.sync_photos()
+        self.show_page("photos")
+
+    def sync_photos(self):
+        panel = self.pages.get("photos")
+        if panel is None:
+            return
+        tiles, state, detail, allow, create = panel.parts
+        try:
+            paths = references(self.root)
+            allowed = 1 <= len(paths) <= 5 and consent_matches(self.settings, paths)
+        except (OSError, ValueError):
+            paths, allowed = [], False
+        if panel.shown != paths:
+            panel.shown = paths
+            for child in tiles.winfo_children():
+                child.destroy()
+            for column in range(max(5, len(paths))):
+                path = paths[column] if column < len(paths) else None
+                cell = ttk.Frame(tiles)
+                cell.grid(row=column // 5, column=column % 5, sticky="n", padx=(0, 10), pady=(0, 6))
+                tile = tk.Button(cell, image=panel.empty, compound="center", relief="flat", borderwidth=0, bg="#ffffff",
+                                 activebackground=self.palette["soft"], fg=self.palette["accent"],
+                                 highlightthickness=1, highlightbackground=self.palette["line"])
+                tile.pack()
+                if path is None:
+                    tile.configure(text="+\nAdd photo", command=self.add_photos, cursor="hand2")
+                    continue
+                tile.bind("<Double-Button-1>", lambda _, path=path: open_folder(path))
+                self.load_thumbnail(path, (136, 170), lambda photo, tile=tile: tile.configure(image=photo), (0.5, 0.35))
+                ttk.Button(cell, text="Remove", command=lambda path=path: self.remove_photo(path)).pack(fill="x", pady=(6, 0))
+        for button in (allow, create):
+            button.pack_forget()
+        if not paths:
+            state.configure(text="Add your first photo")
+            detail.configure(text="Photos stay on this computer until you allow Codex to use them.")
+            return
+        if len(paths) > 5:
+            state.configure(text="Too many photos")
+            detail.configure(text=f"Codex accepts up to five photos, and there are {len(paths)}. Remove the extra ones.")
+            return
+        if allowed:
+            state.configure(text="✓ Ready to use")
+            detail.configure(text="Codex may use these photos to create your wallpapers. Adding a photo asks for permission again.")
+            create.pack(side="left", padx=(0, 8))
+            allow.configure(text="Stop using photos", style="TButton")
+        else:
+            state.configure(text="One step left: allow these photos")
+            detail.configure(text="To draw you, the Codex on this computer sends these photos to its online image service. "
+                                  "Nothing is sent without your permission.")
+            allow.configure(text="Allow these photos", style="Primary.TButton")
+        allow.pack(side="left")
+
+    def add_photos(self):
+        selected = filedialog.askopenfilenames(parent=self.window, title="Add photos",
+                                               filetypes=[("Photos", "*.jpg *.jpeg *.png")])
+        if not selected:
+            return
+        try:
+            if import_references(self.root, [Path(path) for path in selected]):
+                self.save_settings({**self.settings, "referenceConsent": False, "consentFingerprint": ""})
+        except (OSError, ValueError) as exc:
+            self.alert(str(exc) if isinstance(exc, ValueError) else "Could not add the selected photos.")
+        self.sync_photos()
+
+    def remove_photo(self, path):
+        if not messagebox.askyesno("Remove photo", "Remove this photo from ParallelLife?\n\nIts copy in the ParallelLife folder is "
+                                   "deleted. The file you added it from is not touched.", parent=self.window, default="no"):
+            return
+        try:
+            self.save_settings(remove_reference(self.root, self.settings, path))
+        except (OSError, ValueError):
+            self.alert("Could not remove this photo.")
+        self.sync_photos()
+
+    def change_consent(self):
+        """The button states exactly what is allowed, right beside the photos it applies to."""
+        try:
+            paths = references(self.root)
+            if paths != self.pages["photos"].shown:
+                raise ValueError("Photos changed.")
+            if consent_matches(self.settings, paths):
+                self.save_settings({**self.settings, "referenceConsent": False, "consentFingerprint": ""})
+            else:
+                self.save_settings({**self.settings, "referenceConsent": True, "consentFingerprint": fingerprint(paths)})
+        except (OSError, ValueError):
+            self.alert("The photos changed or could not be read. Check them and try again.")
+        self.sync_photos()
+
+    def create_first(self):
+        self.navigate("home")
+        if self.process is None:
+            self.start_generation()
+
+    def open_references(self):
+        try:
+            folder = self.root / "references"
+            directory(folder)
+            open_folder(folder)
+        except (OSError, ValueError):
+            self.alert("The photos folder is unavailable.")
 
     def save_settings(self, values):
         directory(self.root)
@@ -680,80 +882,8 @@ class App:
                                          command=lambda: webbrowser.open("https://developers.openai.com/codex/cli"))
         self.show_install()
         ttk.Label(probe_actions, textvariable=self.test_text, wraplength=360, style="Muted.TLabel").pack(side="left", padx=10)
-        form = ttk.LabelFrame(panel, text="Reference photos & privacy", padding=(12, 8))
-        form.pack(fill="x", pady=(0,8), before=codex_form)
-        photos_form = form
-        consent_text = ttk.Label(form, text="", wraplength=600)
-        consent_text.pack(anchor="w")
-        def consent_status():
-            try:
-                paths = references(self.root)
-                granted = consent_matches(self.settings, paths) if paths else False
-                consent_text.configure(text=f"{len(paths)} reference file(s). " + ("Consent recorded." if granted else "Consent required."))
-            except (ValueError, OSError):
-                consent_text.configure(text="Reference folder is invalid.")
-        def consent():
-            try:
-                paths = references(self.root)
-                if consent_matches(self.settings, paths):
-                    self.save_settings({**self.settings, "referenceConsent":False,"consentFingerprint":""})
-                else:
-                    digest = fingerprint(paths)
-                    if messagebox.askyesno("Reference consent",
-                            "Allow the installed Codex CLI to send these exact reference photos to its online generation service? Changing them requires renewed consent.",
-                            parent=self.window, default="no"):
-                        if fingerprint(references(self.root)) != digest:
-                            raise ValueError("References changed.")
-                        self.save_settings({**self.settings, "referenceConsent":True,"consentFingerprint":digest})
-                consent_status()
-            except (OSError, ValueError):
-                self.alert("Add one to five valid reference images and review consent again.")
-        def add_photos():
-            selected = filedialog.askopenfilenames(parent=self.window, title="Add reference photos",
-                                                   filetypes=[("Photos", "*.jpg *.jpeg *.png")])
-            if not selected:
-                return
-            try:
-                if import_references(self.root, [Path(path) for path in selected]):
-                    self.save_settings({**self.settings, "referenceConsent":False, "consentFingerprint":""})
-                consent_status()
-            except (OSError, ValueError) as exc:
-                self.alert(str(exc) if isinstance(exc, ValueError) else "Could not import the selected reference photos.")
-
-        def open_refs():
-            try:
-                folder = self.root / "references"
-                directory(folder)
-                open_folder(folder)
-            except (OSError, ValueError):
-                self.alert("Reference folder is unavailable.")
-        row = ttk.Frame(form)
-        row.pack(fill="x", pady=(8, 0))
-        ttk.Button(row, text="Add photos…", command=add_photos,
-                   state="normal").pack(side="left", padx=(0, 8))
-        ttk.Button(row, text="Open photos folder", command=open_refs).pack(side="left")
-        ttk.Button(row, text="Allow / revoke", command=consent,
-                   state="normal").pack(side="left", padx=8)
-        glamour = tk.BooleanVar(value=self.settings["glamour"])
-        def change_glamour():
-            try:
-                self.save_settings({**self.settings, "glamour": glamour.get()})
-            except (OSError, ValueError):
-                glamour.set(self.settings["glamour"])
-                self.alert("Could not save this setting.")
-        ttk.Checkbutton(row, text="Glamour in new images", variable=glamour,
-                        command=change_glamour).pack(side="right")
-        consent_status()
-        # Existing users keep the schedule first; a new user sees connection/photos first.
-        first_setup = not self.records and not (self.root / "settings.json").exists()
-        if first_setup:
-            ttk.Label(panel, text="Add reference photos, allow their use, then save your preferred schedule.",
-                      style="Muted.TLabel", wraplength=620).pack(fill="x", before=photos_form, pady=(0, 8))
         form = ttk.LabelFrame(panel, text="Automatic wallpaper changes", padding=(12, 8))
-        if first_setup:
-            form.pack(fill="x", pady=(0,8))
-        else:
-            form.pack(fill="x", pady=(0,8), before=photos_form)
+        form.pack(fill="x", pady=(0,8), before=codex_form)
         intervals = {"Every 6 hours": 6, "Every 12 hours": 12, "Every day": 24, "Every week": 168}
         aheads = {"None": 0, "1 wallpaper": 1, "2 wallpapers": 2, "3 wallpapers": 3}
         automatic = tk.BooleanVar(value=self.settings["autoEnabled"])
@@ -1040,7 +1170,7 @@ class App:
             self.start_worker("manual", "--job-id", self.job_id)
         except (OSError, ValueError):
             self.job_id = None
-            self.alert("Allow the current reference photos before generating.")
+            self.navigate("photos")
 
     def feedback(self, rating, record=None):
         record = record or self.selected

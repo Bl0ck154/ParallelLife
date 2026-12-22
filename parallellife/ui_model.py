@@ -3,7 +3,7 @@ from pathlib import Path
 import hashlib
 import shutil
 from uuid import uuid4
-from .state import plain
+from .state import consent_matches, fingerprint, plain
 from .worker import canonical_id, directory, wallpaper_file_id
 from .images import decode
 
@@ -56,6 +56,19 @@ def import_references(root: Path, selected: list[Path]) -> int:
             target.unlink(missing_ok=True)
         raise
     return len(created)
+
+
+def remove_reference(root: Path, settings: dict, path: Path) -> dict:
+    """Delete one managed copy. Permission given for all photos still covers the remaining ones."""
+    paths = references(root)
+    if path not in paths:
+        raise ValueError("This photo is no longer in the folder.")
+    allowed = len(paths) <= 5 and consent_matches(settings, paths)
+    plain(path)
+    path.unlink()
+    rest = [other for other in paths if other != path]
+    return {**settings, "referenceConsent": bool(allowed and rest),
+            "consentFingerprint": fingerprint(rest) if allowed and rest else ""}
 
 
 def gallery_image(root: Path, record: dict) -> Path:

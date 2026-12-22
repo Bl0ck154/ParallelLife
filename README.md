@@ -25,7 +25,7 @@ The installer is not code-signed, so Windows SmartScreen may warn about an unkno
 .\python\python.exe -m parallellife setup --photo C:\photos\me.jpg --allow-photos --daily 09:00 --glamour off
 ```
 
-It opens no window and prints the resulting settings. `--allow-photos` is the same permission as in Settings: Codex sends the reference photos to its online generation service. Without photos and permission nothing is generated.
+It opens no window and prints the resulting settings. `--allow-photos` is the same permission as on the Photos page: Codex sends the reference photos to its online generation service. Without photos and permission nothing is generated.
 
 For manual setup on any platform, install Python 3.11 or newer with Tkinter. On Linux, your distribution may package Tkinter separately (for example, python3-tk on Ubuntu). Codex (0.163.0 or newer) must be installed on the computer.
 
@@ -38,9 +38,11 @@ python -m pip install -r requirements.txt
 - **Windows:** double-click `Start.vbs` (or `StartPython.pyw`); the launcher opens the Python interface, not WinForms, without keeping a console window. It prefers a checkout-local .venv, otherwise installed Python. `Start.cmd` is a compatibility shortcut and Windows may briefly show a command window when opening a batch file. For a fully console-free launch use `Start.vbs` directly. A terminal you opened yourself is not closed or hidden by the app. Background Codex and scheduler commands are started without a console.
 - **macOS / Linux:** run `python3 -m parallellife` from the checkout (use the same Python environment that installed the dependencies).
 
-The UI reads the existing gallery and provides a proportional wallpaper preview. Home, Gallery and Settings are internal pages in one window; Open in viewer opens the original image with the system viewer.
+The UI reads the existing gallery and provides a proportional wallpaper preview. Home, Gallery, Photos and Settings are internal pages in one window. Double-click a picture, or use Open in viewer, to open the original with the system viewer.
 
-**Glamour in new images** (Settings) decides whether glamour and romance may occasionally appear. They are always tasteful and non-explicit; switched off, new images avoid them altogether.
+**Photos** is where you add the one to five photos of yourself, allow Codex to use them, and remove them. Files placed directly in the photos folder appear there too.
+
+Glamour and romance may occasionally appear, always tasteful and non-explicit. `python -m parallellife setup --glamour off` makes new images avoid them altogether.
 
 **Feedback:** thumbs up and thumbs down are mutually exclusive preference signals for future image generation; click the active thumb again to clear it. The star independently pins a wallpaper against automatic history cleanup. Clicking it again removes that protection without deleting the image immediately. Ratings are saved locally without starting a generation or changing the wallpaper. Already prepared wallpapers are reused; feedback applies to new generation, not previously generated images.
 
