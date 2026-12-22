@@ -27,6 +27,14 @@ def main() -> int:
     worker.add_argument("--job-id")
     worker.add_argument("--feedback-id")
     worker.add_argument("--rating", choices=["like","dislike","clear","favorite","unfavorite"])
+    setup = commands.add_parser("setup", help="Set up photos, daily change and preferences without opening a window")
+    setup.add_argument("--data-root", type=Path, default=None)
+    setup.add_argument("--photo", type=Path, action="append", default=[], help="Reference photo to add; repeat for up to five")
+    setup.add_argument("--allow-photos", action="store_true",
+                       help="Allow Codex to send the current reference photos to its online generation service")
+    setup.add_argument("--daily", metavar="HH:MM", help="Change the wallpaper every day from this time; 'off' stops it")
+    setup.add_argument("--ahead", type=int, choices=range(4), help="Wallpapers to prepare in advance")
+    setup.add_argument("--glamour", choices=["on", "off"], help="Whether glamour and romance may appear")
     ui = commands.add_parser("ui", help="Open the shared Python interface")
     ui.add_argument("--data-root", type=Path, default=None)
     ui.add_argument("--check-ui", action="store_true", help=argparse.SUPPRESS)
@@ -44,6 +52,15 @@ def main() -> int:
             return launch(getattr(args, "data_root", None) or data_root(), checkout, check_ui=getattr(args, "check_ui", False))
         except ImportError:
             print("Tkinter and Pillow are required. See docs/python-migration.md.")
+            return 1
+    if args.command == "setup":
+        from .setup import apply
+        try:
+            print(json.dumps(apply(args.data_root or data_root(), checkout, photos=args.photo, allow=args.allow_photos,
+                                   daily=args.daily, ahead=args.ahead, glamour=args.glamour), indent=2))
+            return 0
+        except (OSError, ValueError) as exc:
+            print(json.dumps({"ok": False, "message": str(exc)}))
             return 1
     if args.command == "worker":
         from .worker import run

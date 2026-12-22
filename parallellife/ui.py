@@ -734,13 +734,21 @@ class App:
         ttk.Button(row, text="Open photos folder", command=open_refs).pack(side="left")
         ttk.Button(row, text="Allow / revoke", command=consent,
                    state="normal").pack(side="left", padx=8)
+        glamour = tk.BooleanVar(value=self.settings["glamour"])
+        def change_glamour():
+            try:
+                self.save_settings({**self.settings, "glamour": glamour.get()})
+            except (OSError, ValueError):
+                glamour.set(self.settings["glamour"])
+                self.alert("Could not save this setting.")
+        ttk.Checkbutton(row, text="Glamour in new images", variable=glamour,
+                        command=change_glamour).pack(side="right")
         consent_status()
         # Existing users keep the schedule first; a new user sees connection/photos first.
         first_setup = not self.records and not (self.root / "settings.json").exists()
         if first_setup:
-            ttk.Label(panel, text="Connect Codex, add reference photos, allow their use, then save your preferred schedule.",
+            ttk.Label(panel, text="Add reference photos, allow their use, then save your preferred schedule.",
                       style="Muted.TLabel", wraplength=620).pack(fill="x", before=photos_form, pady=(0, 8))
-            photos_form.pack_configure(after=codex_form)
         form = ttk.LabelFrame(panel, text="Automatic wallpaper changes", padding=(12, 8))
         if first_setup:
             form.pack(fill="x", pady=(0,8))

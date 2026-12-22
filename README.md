@@ -19,6 +19,14 @@ The installer is not code-signed, so Windows SmartScreen may warn about an unkno
 
 **Windows from source (Git checkout):** save and run [Setup.cmd](https://raw.githubusercontent.com/Bl0ck154/ParallelLife/main/Setup.cmd). It installs Git and Python if they are missing, clones the repository into `%LOCALAPPDATA%/Programs/ParallelLife` and creates a Start menu shortcut. For an existing checkout, double-click `Install.cmd`; repeat it to repair dependencies, and use `Uninstall.cmd` to remove the scheduled task and shortcut. Use one edition or the other: both share the same photos, settings and daily task.
 
+**Quiet setup, for example over SSH:** install with `ParallelLife-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART` (add `/MERGETASKS=!desktopicon` for no desktop icon), as the Windows user who will see the wallpapers. Then, from the installation folder:
+
+```powershell
+.\python\python.exe -m parallellife setup --photo C:\photos\me.jpg --allow-photos --daily 09:00 --glamour off
+```
+
+It opens no window and prints the resulting settings. `--allow-photos` is the same permission as in Settings: Codex sends the reference photos to its online generation service. Without photos and permission nothing is generated.
+
 For manual setup on any platform, install Python 3.11 or newer with Tkinter. On Linux, your distribution may package Tkinter separately (for example, python3-tk on Ubuntu). Codex (0.163.0 or newer) must be installed on the computer.
 
 Clone the repository with Git (an extracted archive does not support in-app updates) and, from the checkout, install the small Python dependencies once:
@@ -31,6 +39,8 @@ python -m pip install -r requirements.txt
 - **macOS / Linux:** run `python3 -m parallellife` from the checkout (use the same Python environment that installed the dependencies).
 
 The UI reads the existing gallery and provides a proportional wallpaper preview. Home, Gallery and Settings are internal pages in one window; Open in viewer opens the original image with the system viewer.
+
+**Glamour in new images** (Settings) decides whether glamour and romance may occasionally appear. They are always tasteful and non-explicit; switched off, new images avoid them altogether.
 
 **Feedback:** thumbs up and thumbs down are mutually exclusive preference signals for future image generation; click the active thumb again to clear it. The star independently pins a wallpaper against automatic history cleanup. Clicking it again removes that protection without deleting the image immediately. Ratings are saved locally without starting a generation or changing the wallpaper. Already prepared wallpapers are reused; feedback applies to new generation, not previously generated images.
 
